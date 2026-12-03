@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       - name: Check static site entry point
         run: test -s docs/index.html
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
           path: docs
