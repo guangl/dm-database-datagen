@@ -5,8 +5,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use sqlparser::{
     ast::{
-        BinaryOperator, Expr, Ident, JoinConstraint, JoinOperator, Query, Select, SetExpr,
-        Statement, TableFactor, TableWithJoins, UnaryOperator, Value, Visit, Visitor,
+        BinaryOperator, Expr, Ident, InTarget, JoinConstraint, JoinOperator, ObjectNamePart, Query,
+        Select, SetExpr, Statement, TableFactor, TableWithJoins, TypedString, UnaryOperator, Value,
+        Visit, Visitor,
     },
     dialect::Dialect,
     parser::Parser,
@@ -152,7 +153,7 @@ impl Visitor for Analyzer<'_> {
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
-        if matches!(expr, Expr::Value(Value::Placeholder(_))) {
+        if matches!(expr, Expr::Value(v) if matches!(v.value, Value::Placeholder(_))) {
             return ControlFlow::Break(anyhow::anyhow!("请先用实际值替换 SQL 绑定参数"));
         }
         ControlFlow::Continue(())
@@ -228,11 +229,14 @@ impl Analyzer<'_> {
             let left_len = bindings.len();
             bindings.extend(self.bind(&join.relation, ctes)?);
             let condition = match &join.join_operator {
-                JoinOperator::Inner(c)
+                JoinOperator::Join(c)
+                | JoinOperator::Inner(c)
+                | JoinOperator::Left(c)
                 | JoinOperator::LeftOuter(c)
+                | JoinOperator::Right(c)
                 | JoinOperator::RightOuter(c)
                 | JoinOperator::FullOuter(c) => c,
-                JoinOperator::CrossJoin => continue,
+                JoinOperator::CrossJoin(JoinConstraint::None) => continue,
                 _ => bail!("不支持此 JOIN 类型"),
             };
             match condition {
@@ -241,13 +245,19 @@ impl Analyzer<'_> {
                     // Either side can contain multiple relations. Only use unambiguous hints.
                     let (left, right) = bindings.split_at(left_len);
                     for key in keys {
-                        let expr = Expr::Identifier(key.clone());
-                        if let (Some(a), Some(b)) = (column(&expr, left), column(&expr, right)) {
+                        let [ObjectNamePart::Identifier(id)] = key.0.as_slice() else {
+                            bail!("USING 仅支持列名：{key}");
+                        };
+                        let parts = std::slice::from_ref(id);
+                        if let (Some(a), Some(b)) =
+                            (resolve_column(parts, left), resolve_column(parts, right))
+                        {
                             self.join_hint(a, b);
                         }
                     }
                 }
-                _ => (),
+                JoinConstraint::UsingAlias(..) => bail!("不支持带别名的 USING 子句"),
+                JoinConstraint::Natural | JoinConstraint::None => (),
             }
         }
         Ok(bindings)
@@ -264,6 +274,9 @@ impl Analyzer<'_> {
                 with_ordinality,
                 partitions,
                 json_path,
+                sample,
+                index_directives,
+                inheritance,
             } => {
                 ensure!(
                     args.is_none()
@@ -271,16 +284,22 @@ impl Analyzer<'_> {
                         && version.is_none()
                         && !with_ordinality
                         && partitions.is_empty()
-                        && json_path.is_none(),
+                        && json_path.is_none()
+                        && sample.is_none()
+                        && index_directives.is_empty()
+                        && inheritance.is_none(),
                     "只支持普通基表引用：{name}"
                 );
                 let (schema, name, is_cte) = match name.0.as_slice() {
-                    [table] => {
+                    [ObjectNamePart::Identifier(table)] => {
                         let name = ident(table);
                         let is_cte = ctes.contains(&name);
                         (self.default_schema.to_owned(), name, is_cte)
                     }
-                    [schema, table] => (ident(schema), ident(table), false),
+                    [
+                        ObjectNamePart::Identifier(schema),
+                        ObjectNamePart::Identifier(table),
+                    ] => (ident(schema), ident(table), false),
                     _ => bail!("只支持 表名 或 模式名.表名：{name}"),
                 };
                 let qualifier = Some(
@@ -302,7 +321,12 @@ impl Analyzer<'_> {
                     aliased: alias.is_some(),
                 }])
             }
-            TableFactor::Derived { alias, .. } | TableFactor::NestedJoin { alias, .. } => {
+            TableFactor::Derived {
+                alias,
+                sample: None,
+                ..
+            }
+            | TableFactor::NestedJoin { alias, .. } => {
                 if let TableFactor::NestedJoin {
                     table_with_joins, ..
                 } = factor
@@ -343,10 +367,11 @@ impl Analyzer<'_> {
                 (None, Some(c)) => self.add_literal(c, left),
                 _ => (),
             },
-            Expr::InList {
+            Expr::In {
                 expr,
-                list,
+                target: InTarget::List(list),
                 negated: false,
+                global: false,
             } => {
                 if let Some(c) = column(expr, bindings) {
                     for item in list {
@@ -366,17 +391,20 @@ impl Analyzer<'_> {
 
     fn add_literal(&mut self, column: ColumnRef, expr: &Expr) {
         let value = match expr {
-            Expr::Value(
+            Expr::Value(v) | Expr::TypedString(TypedString { value: v, .. }) => match &v.value {
                 Value::SingleQuotedString(s)
                 | Value::NationalStringLiteral(s)
-                | Value::Number(s, _),
-            )
-            | Expr::TypedString { value: s, .. } => s.clone(),
+                | Value::Number(s, _) => s.clone(),
+                _ => return,
+            },
             Expr::UnaryOp {
                 op: sign @ (UnaryOperator::Minus | UnaryOperator::Plus),
                 expr,
             } => {
-                let Expr::Value(Value::Number(n, _)) = expr.as_ref() else {
+                let Expr::Value(v) = expr.as_ref() else {
+                    return;
+                };
+                let Value::Number(n, _) = &v.value else {
                     return;
                 };
                 format!("{sign}{n}")
@@ -394,6 +422,10 @@ fn column(expr: &Expr, bindings: &[Binding]) -> Option<ColumnRef> {
         Expr::Nested(expr) => return column(expr, bindings),
         _ => return None,
     };
+    resolve_column(parts, bindings)
+}
+
+fn resolve_column(parts: &[Ident], bindings: &[Binding]) -> Option<ColumnRef> {
     let (name, qualifiers) = parts.split_last()?;
     let mut matches = bindings.iter().filter(|binding| match qualifiers {
         [] => true,
@@ -519,6 +551,27 @@ mod tests {
     }
 
     #[test]
+    fn outer_join_shorthand_preserves_quoted_keys_and_typed_literals() {
+        for join in ["LEFT JOIN", "RIGHT JOIN"] {
+            let sql = format!(
+                r#"SELECT * FROM a {join} b USING ("itemId")
+                   WHERE a.created = DATE '2024-01-02'"#
+            );
+            let analysis = analyze(&sql, "S").unwrap();
+            let [(left, right)] = analysis.equalities.as_slice() else {
+                panic!("expected one equality for {join}");
+            };
+            assert_eq!(left.column, "itemId");
+            assert_eq!(right.column, "itemId");
+            let [(col, value)] = analysis.literals.as_slice() else {
+                panic!("expected one date literal for {join}");
+            };
+            assert_eq!(col.column, "CREATED");
+            assert_eq!(value, "2024-01-02");
+        }
+    }
+
+    #[test]
     fn preserves_hints_and_unicode_sql_without_terminator() {
         let sql = "SELECT /*+ INDEX(客户 IX客户) */ 'x;y'\r\n FROM 客户";
         let a = analyze(&format!("{sql}; -- 尾注 ;"), "S").unwrap();
@@ -537,6 +590,8 @@ mod tests {
             "SELECT * FROM t WHERE id=?",
             "SELECT * FROM t@other",
             "SELECT * FROM t()",
+            "SELECT * FROM a JOIN b USING (a.id)",
+            "SELECT * FROM a JOIN b USING (id) AS keys",
             "SELECT * FROM s.x.t",
             "SELECT 1",
             "WITH a AS (SELECT * FROM t) DELETE FROM t",
