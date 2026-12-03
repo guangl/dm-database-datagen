@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fafaf7;
+  --text: #202c29;
+  --muted: #4e615a;
+  --line: #d5ded7;
+  --accent: #146849;
+  --panel: #edf2ed;
+  font-family: "Inter", system-ui, "Microsoft YaHei", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.7;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #14201c; --text: #e6efe8; --muted: #b3c5b8; --line: #344b40; --accent: #87dba8; --panel: #213229; }
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 72rem; padding: 0 clamp(1.1rem, 4vw, 4rem) 3rem; }
+header { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding: 1rem 0; }
+.brand { color: var(--text); font: bold 1.55rem ui-monospace, monospace; text-decoration: none; letter-spacing: -.06em; }
+.layout { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 3rem; padding-top: 2.6rem; }
+nav { align-self: start; position: sticky; top: 2rem; display: grid; gap: .65rem; border-left: 2px solid var(--line); padding-left: 1rem; }
+nav a { color: var(--muted); text-decoration: none; }
+a { color: var(--accent); text-underline-offset: .23em; }
+a:hover, a:focus-visible { text-decoration: underline; }
+main { min-width: 0; max-width: 49rem; }
+h1, h2, h3 { line-height: 1.4; }
+h1 { margin: 0; font-size: clamp(1.85rem, 3.4vw, 2.65rem); }
+.intro { color: var(--muted); font-size: 1.08rem; }
+section { margin-top: 2.4rem; border-top: 1px solid var(--line); scroll-margin: 1rem; }
+h2 { margin: 1.4rem 0 .65rem; }
+h3 { margin: 1.4rem 0 .5rem; font-size: 1.1rem; }
+p { margin: .65rem 0; }
+code { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: .91em; overflow-wrap: anywhere; }
+pre { overflow-x: auto; padding: 1rem 1.1rem; background: var(--panel); border-left: 3px solid var(--accent); }
+pre code { overflow-wrap: normal; }
+@media (max-width: 48rem) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 1.4rem; padding-top: 1rem; }
+  nav { position: static; display: flex; flex-wrap: wrap; gap: .35rem 1rem; border: 0; padding: 0; }
+}

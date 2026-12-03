@@ -1,0 +1,28 @@
+[package]
+name = "dm-database-datagen"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "根据 SQL、执行计划和统计信息生成达梦数据库测试数据"
+license = "Apache-2.0"
+repository = "https://github.com/guangl/dm-database-datagen"
+documentation = "https://guangl.github.io/dm-database-datagen/"
+readme = "README.md"
+keywords = ["dameng", "dm-database", "datagen", "sql", "cli"]
+categories = ["command-line-utilities", "database"]
+include = ["/src/**", "/tests/**", "/jdbc/datagen-jdbc.jar", "/Cargo.lock", "/README.md", "/LICENSE"]
+
+[[bin]]
+name = "datagen"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+toml = "1"
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlparser = { version = "=0.53.0", features = ["visitor"] }
+tempfile = "3"

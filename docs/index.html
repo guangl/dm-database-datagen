@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="datagen 达梦数据库测试数据生成工具的安装、dameng-cli 插件与 Linux Shell 使用说明。">
+  <title>datagen · 达梦数据库测试数据生成工具</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="#top">datagen</a>
+    <a href="https://github.com/guangl/dm-database-datagen">GitHub ↗</a>
+  </header>
+  <div class="layout">
+    <nav aria-label="页内导航">
+      <a href="#install">安装</a>
+      <a href="#usage">查询与输出</a>
+      <a href="#plugin">dameng-cli 插件</a>
+      <a href="#shell">Shell 补全</a>
+      <a href="#releases">发布与校验</a>
+    </nav>
+    <main id="top">
+      <h1>达梦数据库测试数据生成工具</h1>
+      <p class="intro">在终端运行 <code>datagen</code>，或通过 <code>dm datagen</code> 调用相同的命令。<a href="https://github.com/guangl/dm-database-datagen#readme">查看项目说明与业务用法</a></p>
+      <section id="install">
+        <h2>安装</h2>
+        <h3>从当前源码安装</h3>
+        <p>安装 Rust 与 ODBC 开发库后，在仓库根目录运行以下命令。</p>
+        <pre><code>cargo install --locked --path .
+datagen --help</code></pre>
+        <p>Ubuntu 24.04 使用 <code>unixodbc-dev</code>，macOS 使用 Homebrew 的 <code>unixodbc</code>，Windows 使用系统 ODBC 管理器。连接数据库还需安装并配置对应架构的达梦 ODBC 驱动。</p>
+        <h3>GNU/Linux 二进制</h3>
+        <p>首次 Release 发布后，x86_64 和 ARM64 主机可使用安装脚本。脚本会验证 SHA-256，并将程序安装到 <code>~/.local/bin</code>。需要 <code>curl</code>、<code>sha256sum</code> 和 unixODBC 运行库。</p>
+        <pre><code>curl -fsSLo install.sh https://guangl.github.io/dm-database-datagen/install.sh
+sh install.sh
+export PATH="$HOME/.local/bin:$PATH"
+datagen --version</code></pre>
+        <p>使用 <code>--version v0.1.0</code> 可固定版本，<code>--bin-dir DIR</code> 可指定目录。<a href="install.sh" download>下载安装脚本</a></p>
+        <h3>从 crates.io 安装</h3>
+        <p>首次发布 crate 后，可按包名安装。</p>
+        <pre><code>cargo install --locked dm-database-datagen</code></pre>
+      </section>
+      <section id="usage">
+        <h2>查询与输出</h2>
+        <p>配置 <code>DM_SOURCE_ODBC</code> 后，从管道传入 SELECT 查询，把源库的执行计划和预计生成行数保存为 JSON。也可通过 <code>--sql-file query.sql</code> 传入文件。</p>
+        <pre><code>printf '%s\n' 'SELECT * FROM APP.ORDERS' | datagen from-sql --sql-file - &gt; plan.json</code></pre>
+        <p>默认执行预览。写入测试库时需要配置 <code>DM_TARGET_ODBC</code> 并传入 <code>--apply</code>。运行 <code>datagen from-sql --help</code> 可查看缩放比例、行数上限与种子参数。</p>
+        <p>离线生成两列测试记录时，可以直接将 SQL 写入文件。</p>
+        <pre><code>datagen generate --table app.demo --rows 2 &gt; sample.sql</code></pre>
+      </section>
+      <section id="plugin">
+        <h2>dameng-cli 插件</h2>
+        <p>本地安装使用单个可执行文件。<code>dm</code> 会读取内嵌的插件信息，安装后用短命令 <code>datagen</code> 调用。</p>
+        <pre><code>cargo build --locked --release
+dm install ./target/release/datagen
+dm show @guangl/dm-database-datagen
+dm datagen --help</code></pre>
+        <p>包含当前平台资产的 Release 上线后，可用 <code>dm install --release guangl/dm-database-datagen</code> 安装。<a href="https://guangl.github.io/dameng-cli/">dameng-cli 文档</a></p>
+      </section>
+      <section id="shell">
+        <h2>Shell 补全</h2>
+        <p>以下命令在当前 Bash 会话中加载补全。</p>
+        <pre><code>source &lt;(datagen completions bash)</code></pre>
+        <p>使用 Zsh 或 Fish 时，可以生成对应脚本，再放入该 Shell 的补全目录。</p>
+        <pre><code>datagen completions zsh &gt; _datagen
+datagen completions fish &gt; datagen.fish</code></pre>
+      </section>
+      <section id="releases">
+        <h2>发布与校验</h2>
+        <p>每个版本提供 GNU/Linux x86_64、GNU/Linux ARM64、macOS Apple Silicon 和 Windows x64 二进制及对应的 <code>SHA256SUMS</code>。GNU/Linux 资产在 Ubuntu 24.04 构建。</p>
+        <p><a href="https://github.com/guangl/dm-database-datagen/releases">版本与校验文件</a> · <a href="https://crates.io/crates/dm-database-datagen">crates.io 包</a> · <a href="https://github.com/guangl/dm-database-datagen/blob/HEAD/LICENSE">Apache-2.0 许可证</a></p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

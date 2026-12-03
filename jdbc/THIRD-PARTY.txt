@@ -1,0 +1,20 @@
+datagen-jdbc bundles the following binary dependencies.
+
+Dameng JDBC Driver for Java 8, com.dameng:DmJdbcDriver8:8.1.5.45
+Copyright DAMENG and its licensors. The complete binary redistribution terms
+and warranty disclaimer are in META-INF/upstream/DmJdbcDriver8-8.1.5.45/license.txt.
+https://central.sonatype.com/artifact/com.dameng/DmJdbcDriver8/8.1.5.45
+
+JSqlParser 4.9, com.github.jsqlparser:jsqlparser:4.9
+Copyright the JSqlParser authors. Distributed here under the Apache License,
+Version 2.0, one of the upstream licensing options (META-INF/LICENSE).
+https://github.com/JSQLParser/JSqlParser/tree/jsqlparser-4.9
+
+FasterXML Jackson Core and Databind 2.21.9, Annotations 2.21
+Distributed under the Apache License, Version 2.0. Each upstream artifact's
+copyright statements, license text and notices are included under
+META-INF/upstream/jackson-{component}-{version}/.
+https://github.com/FasterXML/jackson
+
+For packaging, the Java 8 class entries of the listed artifacts are combined
+in a single archive. The Java sources for the datagen bridge are in jdbc/src/.
