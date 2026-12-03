@@ -16,9 +16,9 @@ pub fn read_sql(mut input: impl Read) -> Result<String> {
             return Ok(text);
         }
     };
-    let units = bytes[2..].chunks_exact(2);
-    ensure!(units.remainder().is_empty(), "UTF-16 SQL 末尾缺少一个字节");
-    char::decode_utf16(units.map(|pair| decode_unit([pair[0], pair[1]])))
+    let (units, trailing) = bytes[2..].as_chunks::<2>();
+    ensure!(trailing.is_empty(), "UTF-16 SQL 末尾缺少一个字节");
+    char::decode_utf16(units.iter().copied().map(decode_unit))
         .collect::<Result<String, _>>()
         .context("UTF-16 SQL 含有无效的代理对")
 }

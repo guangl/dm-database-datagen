@@ -4,6 +4,8 @@
 
 [使用文档](https://guangl.github.io/dm-database-datagen/) · [GitHub Actions](https://github.com/guangl/dm-database-datagen/actions/workflows/ci.yml) · [GitHub Releases](https://github.com/guangl/dm-database-datagen/releases) · [crates.io](https://crates.io/crates/dm-database-datagen) · [Apache-2.0 许可证](LICENSE)
 
+[更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [社区行为准则](CODE_OF_CONDUCT.md) · [JDBC 第三方声明](jdbc/THIRD-PARTY.txt)
+
 ## 从当前源码开始
 
 在仓库根目录用 Rust 构建和安装。查询采集与测试库写入通过 Java 8+ 和内嵌 JDBC JAR 完成。
@@ -35,7 +37,7 @@ $env:DM_SOURCE_JDBC_PASSWORD = 'source_password'
 java -jar datagen-jdbc.jar export --sql-file query.sql --out snapshot.json
 ```
 
-将 `snapshot.json` 交给 Rust。这个 UTF-8 文件包含版本、原始 SQL、默认模式、源库标识、基表及其依赖的 DDL、统计信息和源执行计划。可把文件复制到测试环境，直接在本地预览预计生成的行数；预览快照时只需 `datagen`。
+将 `snapshot.json` 交给 Rust。这个 UTF-8 文件包含版本、原始 SQL、默认模式、源库标识、基表及其依赖的 DDL、统计信息和源执行计划。可将文件复制到测试环境，只用 `datagen` 在本地预览预计生成的行数。仓库附有一份从示例数据实际导出的[订单快照](tests/fixtures/orders.snapshot.json)。
 
 ```powershell
 datagen from-sql --snapshot snapshot.json --scale 0.1 --max-rows 5000 -o preview.json
@@ -76,6 +78,34 @@ dm datagen --help
 
 Windows 的本地文件为 `target\release\datagen.exe`。推送源码后，可使用 `dm install --github guangl/dm-database-datagen` 从 GitHub 构建安装。首次 GitHub Release 发布后，使用 `dm install --release guangl/dm-database-datagen` 下载匹配本机的二进制。插件接口遵循 [dameng-cli 插件协议](https://github.com/guangl/dameng-cli/blob/main/docs/guide.md)。
 
+## Windows 安装与终端用法
+
+首次 Release 发布后，Windows PowerShell 5.1 和 PowerShell 7 均可运行以下命令。安装器校验 SHA-256 和可执行文件架构，默认安装到当前用户目录。
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://guangl.github.io/dm-database-datagen/install.ps1 -OutFile install.ps1
+.\install.ps1
+$env:Path = "$env:LOCALAPPDATA\Programs\datagen\bin;$env:Path"
+datagen --version
+```
+
+安装器支持 `-Architecture x64|x86|arm64`、`-Version v0.1.0` 和 `-BinDir`。离线安装时，将目标架构的 `.exe` 和同一版本的 `SHA256SUMS` 放在一个文件夹，再运行 `.\install.ps1 -ReleaseDir 'D:\release files'`。从源码安装可直接运行 `cargo install --locked --path .`。
+
+PowerShell 和 cmd.exe 都可直接调用 `datagen.exe`。使用 `-o` 可在两种终端中保存相同的 UTF-8 文件。SQL 输入支持带 BOM 的 UTF-16，包括 Windows PowerShell 5.1 默认的 `Out-File` 文件。通过 PowerShell 管道发送中文 SQL 时，可先把当前会话的 `$OutputEncoding` 设为 UTF-8。
+
+```powershell
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+datagen generate --table app.demo --rows 2 -o '示例 数据.sql'
+datagen completions powershell | Out-String | Invoke-Expression
+```
+
+```bat
+datagen.exe generate --table app.demo --rows 2 > "sample data.sql"
+datagen.exe from-sql --snapshot "snapshot.json" -o "preview.json"
+```
+
+要作为本地插件运行，在仓库根目录执行 `cargo build --locked --release`、`dm install .\target\release\datagen.exe`，然后调用 `dm datagen --help`。连接 DM8 时配置与上文相同的 JDBC 环境变量；离线预览已有快照只需 Rust 可执行文件。
+
 ## GNU/Linux 安装与 Shell 补全
 
 发布包提供 x86_64 和 ARM64 两种 GNU/Linux 二进制，构建环境为 Ubuntu 24.04。安装器需要 `curl` 和 `sha256sum`。首次发布后，以下命令将校验下载文件的 SHA-256 并安装到当前用户目录。
@@ -104,6 +134,6 @@ cargo package --locked
 
 安装 JDK 并为两个专用 DM8 测试库配置好 `DM_SOURCE_JDBC_*`、`DM_TARGET_JDBC_*` 后，可运行 `cargo test --locked --test from_sql_live -- --ignored` 验证真实双库流程。测试使用各自新建的临时模式准备样本并在结束时清理，两端账号均需相应的建模和写入权限。
 
-GitHub Actions 在 Linux x86_64、Linux ARM64、Apple Silicon 和 Windows x86_64 上编译并测试。Linux 还运行 Shell 冒烟测试，x86_64 Linux 会用真实的 `dm` 安装并调用插件。
+GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 Windows x64、x86 和 ARM64。Windows 验证 cmd.exe、Windows PowerShell 5.1、PowerShell 7 和安装器；Linux 验证 Shell 与安装器，x86_64 Linux 还使用真实的 `dm` 安装并调用插件。
 
-首次发布前，在 GitHub 仓库 **Settings → Pages → Source** 选择 **GitHub Actions**，并设置仓库 Actions secret `CARGO_REGISTRY_TOKEN`，供发布任务访问 crates.io。将 `Cargo.toml` 和 `Cargo.lock` 的版本一起提交后，推送匹配版本的标签（如 `v0.1.0`）即可触发发布。通过检查后，工作流将四个平台的二进制和 `SHA256SUMS` 上传到 GitHub Releases，并发布 crate。默认分支的 `docs/` 更新会触发 Pages 部署。
+首次发布前，在 GitHub 仓库 **Settings → Pages → Source** 选择 **GitHub Actions**，并设置仓库 Actions secret `CARGO_REGISTRY_TOKEN`，供发布任务访问 crates.io。推送与 Cargo 版本匹配的标签（如 `v0.1.0`）后，工作流会将六个平台的二进制、JDBC JAR 和 `SHA256SUMS` 上传到 GitHub Releases，并发布 crate。默认分支的 `docs/` 更新会触发 Pages 部署。维护步骤见[贡献指南](CONTRIBUTING.md)。

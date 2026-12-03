@@ -3,6 +3,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
+    sync::Mutex,
 };
 
 use anyhow::{Result, ensure};
@@ -36,6 +37,9 @@ fn jdk_tool(name: &str) -> PathBuf {
 }
 
 fn live(case: &str) -> Result<()> {
+    // DM can deadlock on the shared catalog when both fixtures CREATE SCHEMA concurrently.
+    static LIVE_DDL: Mutex<()> = Mutex::new(());
+    let _guard = LIVE_DDL.lock().expect("live test lock");
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let work = tempfile::tempdir()?;
     let jar = root.join("jdbc/datagen-jdbc.jar");

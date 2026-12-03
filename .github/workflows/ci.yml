@@ -28,6 +28,12 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             ext: .exe
+          - os: windows-latest
+            target: i686-pc-windows-msvc
+            ext: .exe
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            ext: .exe
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
@@ -42,11 +48,16 @@ jobs:
       - name: Verify JDBC helper builds from source
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
-          python3 jdbc/build.py
-          java -jar jdbc/datagen-jdbc.jar --help
+          python3 jdbc/build.py --out "$RUNNER_TEMP/datagen-jdbc.jar"
+          java -jar "$RUNNER_TEMP/datagen-jdbc.jar" --help
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - name: Prepare the Windows target and statically link its C runtime
+        if: runner.os == 'Windows'
+        run: |
+          rustup target add "$TARGET"
+          echo 'RUSTFLAGS=-C target-feature=+crt-static' >> "$GITHUB_ENV"
       - name: Check the minimum supported Rust version
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
@@ -69,6 +80,20 @@ jobs:
       - name: Test Linux shell usage
         if: runner.os == 'Linux'
         run: sh scripts/test-shell.sh "target/$TARGET/release/datagen"
+      - name: Test Windows PowerShell 5.1 and cmd.exe
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $binary = "target/$env:TARGET/release/datagen.exe"
+          ./scripts/test-windows.ps1 -BinaryPath $binary
+          ./scripts/test-install.ps1 -BinaryPath $binary -Target $env:TARGET
+      - name: Test PowerShell 7 on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = "target/$env:TARGET/release/datagen.exe"
+          ./scripts/test-windows.ps1 -BinaryPath $binary
+          ./scripts/test-install.ps1 -BinaryPath $binary -Target $env:TARGET
       - name: Test the Linux release installer offline
         if: runner.os == 'Linux'
         run: sh scripts/test-install.sh "target/$TARGET/release/datagen" "$TARGET"
@@ -123,7 +148,9 @@ jobs:
           files=(
             datagen-jdbc.jar
             datagen-aarch64-apple-darwin
+            datagen-aarch64-pc-windows-msvc.exe
             datagen-aarch64-unknown-linux-gnu
+            datagen-i686-pc-windows-msvc.exe
             datagen-x86_64-pc-windows-msvc.exe
             datagen-x86_64-unknown-linux-gnu
           )
@@ -136,6 +163,7 @@ jobs:
         with:
           files: dist/*
           fail_on_unmatched_files: true
+          body: "[本版更新日志](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md)"
           generate_release_notes: true
           prerelease: ${{ steps.assets.outputs.prerelease == 'true' }}
 

@@ -1,0 +1,501 @@
+{
+  "format_version" : 1,
+  "source_db_id" : "395121306/112239000",
+  "default_schema" : "SYSDBA",
+  "sql" : "WITH allowed AS (SELECT ID FROM JDBC_DEMO.DEPT) SELECT o.id, o.total FROM JDBC_DEMO.ORDERS o JOIN allowed d ON d.id=o.dept_id WHERE o.status='已付'\r\n",
+  "roots" : [ {
+    "schema" : "JDBC_DEMO",
+    "name" : "DEPT"
+  }, {
+    "schema" : "JDBC_DEMO",
+    "name" : "ORDERS"
+  } ],
+  "tables" : [ {
+    "name" : {
+      "schema" : "JDBC_DEMO",
+      "name" : "DEPT"
+    },
+    "ddl" : "CREATE TABLE \"JDBC_DEMO\".\"DEPT\"\r\n(\r\n\"ID\" INT NOT NULL,\r\n\"LABEL\" VARCHAR(12) NOT NULL,\r\nNOT CLUSTER PRIMARY KEY(\"ID\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;",
+    "rows" : 4,
+    "blocks" : 1,
+    "columns" : [ {
+      "name" : "ID",
+      "data_type" : "INT",
+      "low" : "1",
+      "high" : "4",
+      "length" : 4,
+      "precision" : null,
+      "scale" : 0,
+      "sample_rows" : 4,
+      "sample_nulls" : 0,
+      "sample_distinct" : 4,
+      "nulls" : 0,
+      "distinct" : 4,
+      "nullable" : false,
+      "identity" : false,
+      "virtual_column" : false,
+      "histogram" : [ {
+        "value" : "1",
+        "count" : 1
+      }, {
+        "value" : "2",
+        "count" : 1
+      }, {
+        "value" : "3",
+        "count" : 1
+      }, {
+        "value" : "4",
+        "count" : 1
+      } ]
+    }, {
+      "name" : "LABEL",
+      "data_type" : "VARCHAR",
+      "low" : "D1",
+      "high" : "D4",
+      "length" : 12,
+      "precision" : null,
+      "scale" : 0,
+      "sample_rows" : 4,
+      "sample_nulls" : 0,
+      "sample_distinct" : 4,
+      "nulls" : 0,
+      "distinct" : 4,
+      "nullable" : false,
+      "identity" : false,
+      "virtual_column" : false,
+      "histogram" : [ {
+        "value" : "D1",
+        "count" : 1
+      }, {
+        "value" : "D2",
+        "count" : 1
+      }, {
+        "value" : "D3",
+        "count" : 1
+      }, {
+        "value" : "D4",
+        "count" : 1
+      } ]
+    } ],
+    "indexes" : [ {
+      "name" : "INDEX33555479",
+      "ddl" : null,
+      "unique" : false,
+      "columns" : [ ],
+      "descending" : [ ],
+      "sample_rows" : null,
+      "sample_distinct" : null,
+      "distinct" : null,
+      "leaf_blocks" : null,
+      "blevel" : null
+    }, {
+      "name" : "INDEX33555480",
+      "ddl" : null,
+      "unique" : true,
+      "columns" : [ "ID" ],
+      "descending" : [ false ],
+      "sample_rows" : 4,
+      "sample_distinct" : 4,
+      "distinct" : 4,
+      "leaf_blocks" : 1,
+      "blevel" : 0
+    } ],
+    "primary_key" : [ "ID" ],
+    "unique_keys" : [ ],
+    "foreign_keys" : [ ]
+  }, {
+    "name" : {
+      "schema" : "JDBC_DEMO",
+      "name" : "ORDERS"
+    },
+    "ddl" : "CREATE TABLE \"JDBC_DEMO\".\"ORDERS\"\r\n(\r\n\"ID\" INT IDENTITY(1, 1) NOT NULL,\r\n\"DEPT_ID\" INT NOT NULL,\r\n\"STATUS\" VARCHAR(12),\r\n\"TOTAL\" DECIMAL(9,2),\r\nNOT CLUSTER PRIMARY KEY(\"ID\"),\r\nFOREIGN KEY(\"DEPT_ID\") REFERENCES \"JDBC_DEMO\".\"DEPT\"(\"ID\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;",
+    "rows" : 40,
+    "blocks" : 1,
+    "columns" : [ {
+      "name" : "ID",
+      "data_type" : "INT",
+      "low" : "1",
+      "high" : "40",
+      "length" : 4,
+      "precision" : null,
+      "scale" : 0,
+      "sample_rows" : 40,
+      "sample_nulls" : 0,
+      "sample_distinct" : 40,
+      "nulls" : 0,
+      "distinct" : 40,
+      "nullable" : false,
+      "identity" : true,
+      "virtual_column" : false,
+      "histogram" : [ {
+        "value" : "1",
+        "count" : 1
+      }, {
+        "value" : "2",
+        "count" : 1
+      }, {
+        "value" : "3",
+        "count" : 1
+      }, {
+        "value" : "4",
+        "count" : 1
+      }, {
+        "value" : "5",
+        "count" : 1
+      }, {
+        "value" : "6",
+        "count" : 1
+      }, {
+        "value" : "7",
+        "count" : 1
+      }, {
+        "value" : "8",
+        "count" : 1
+      }, {
+        "value" : "9",
+        "count" : 1
+      }, {
+        "value" : "10",
+        "count" : 1
+      }, {
+        "value" : "11",
+        "count" : 1
+      }, {
+        "value" : "12",
+        "count" : 1
+      }, {
+        "value" : "13",
+        "count" : 1
+      }, {
+        "value" : "14",
+        "count" : 1
+      }, {
+        "value" : "15",
+        "count" : 1
+      }, {
+        "value" : "16",
+        "count" : 1
+      }, {
+        "value" : "17",
+        "count" : 1
+      }, {
+        "value" : "18",
+        "count" : 1
+      }, {
+        "value" : "19",
+        "count" : 1
+      }, {
+        "value" : "20",
+        "count" : 1
+      }, {
+        "value" : "21",
+        "count" : 1
+      }, {
+        "value" : "22",
+        "count" : 1
+      }, {
+        "value" : "23",
+        "count" : 1
+      }, {
+        "value" : "24",
+        "count" : 1
+      }, {
+        "value" : "25",
+        "count" : 1
+      }, {
+        "value" : "26",
+        "count" : 1
+      }, {
+        "value" : "27",
+        "count" : 1
+      }, {
+        "value" : "28",
+        "count" : 1
+      }, {
+        "value" : "29",
+        "count" : 1
+      }, {
+        "value" : "30",
+        "count" : 1
+      }, {
+        "value" : "31",
+        "count" : 1
+      }, {
+        "value" : "32",
+        "count" : 1
+      }, {
+        "value" : "33",
+        "count" : 1
+      }, {
+        "value" : "34",
+        "count" : 1
+      }, {
+        "value" : "35",
+        "count" : 1
+      }, {
+        "value" : "36",
+        "count" : 1
+      }, {
+        "value" : "37",
+        "count" : 1
+      }, {
+        "value" : "38",
+        "count" : 1
+      }, {
+        "value" : "39",
+        "count" : 1
+      }, {
+        "value" : "40",
+        "count" : 1
+      } ]
+    }, {
+      "name" : "DEPT_ID",
+      "data_type" : "INT",
+      "low" : "1",
+      "high" : "4",
+      "length" : 4,
+      "precision" : null,
+      "scale" : 0,
+      "sample_rows" : 40,
+      "sample_nulls" : 0,
+      "sample_distinct" : 4,
+      "nulls" : 0,
+      "distinct" : 4,
+      "nullable" : false,
+      "identity" : false,
+      "virtual_column" : false,
+      "histogram" : [ {
+        "value" : "1",
+        "count" : 10
+      }, {
+        "value" : "2",
+        "count" : 10
+      }, {
+        "value" : "3",
+        "count" : 10
+      }, {
+        "value" : "4",
+        "count" : 10
+      } ]
+    }, {
+      "name" : "STATUS",
+      "data_type" : "VARCHAR",
+      "low" : "已付",
+      "high" : "待付",
+      "length" : 12,
+      "precision" : null,
+      "scale" : 0,
+      "sample_rows" : 40,
+      "sample_nulls" : 10,
+      "sample_distinct" : 2,
+      "nulls" : 10,
+      "distinct" : 2,
+      "nullable" : true,
+      "identity" : false,
+      "virtual_column" : false,
+      "histogram" : [ {
+        "value" : "已付",
+        "count" : 10
+      }, {
+        "value" : "待付",
+        "count" : 20
+      } ]
+    }, {
+      "name" : "TOTAL",
+      "data_type" : "DECIMAL",
+      "low" : "1.25",
+      "high" : "50",
+      "length" : 22,
+      "precision" : 9,
+      "scale" : 2,
+      "sample_rows" : 40,
+      "sample_nulls" : 0,
+      "sample_distinct" : 40,
+      "nulls" : 0,
+      "distinct" : 40,
+      "nullable" : true,
+      "identity" : false,
+      "virtual_column" : false,
+      "histogram" : [ {
+        "value" : "1.25",
+        "count" : 1
+      }, {
+        "value" : "2.5",
+        "count" : 1
+      }, {
+        "value" : "3.75",
+        "count" : 1
+      }, {
+        "value" : "5",
+        "count" : 1
+      }, {
+        "value" : "6.25",
+        "count" : 1
+      }, {
+        "value" : "7.5",
+        "count" : 1
+      }, {
+        "value" : "8.75",
+        "count" : 1
+      }, {
+        "value" : "1.0E1",
+        "count" : 1
+      }, {
+        "value" : "1.125E1",
+        "count" : 1
+      }, {
+        "value" : "1.25E1",
+        "count" : 1
+      }, {
+        "value" : "1.375E1",
+        "count" : 1
+      }, {
+        "value" : "1.5E1",
+        "count" : 1
+      }, {
+        "value" : "1.625E1",
+        "count" : 1
+      }, {
+        "value" : "1.75E1",
+        "count" : 1
+      }, {
+        "value" : "1.875E1",
+        "count" : 1
+      }, {
+        "value" : "2.0E1",
+        "count" : 1
+      }, {
+        "value" : "2.125E1",
+        "count" : 1
+      }, {
+        "value" : "2.25E1",
+        "count" : 1
+      }, {
+        "value" : "2.375E1",
+        "count" : 1
+      }, {
+        "value" : "2.5E1",
+        "count" : 1
+      }, {
+        "value" : "2.625E1",
+        "count" : 1
+      }, {
+        "value" : "2.75E1",
+        "count" : 1
+      }, {
+        "value" : "2.875E1",
+        "count" : 1
+      }, {
+        "value" : "3.0E1",
+        "count" : 1
+      }, {
+        "value" : "3.125E1",
+        "count" : 1
+      }, {
+        "value" : "3.25E1",
+        "count" : 1
+      }, {
+        "value" : "3.375E1",
+        "count" : 1
+      }, {
+        "value" : "3.5E1",
+        "count" : 1
+      }, {
+        "value" : "3.625E1",
+        "count" : 1
+      }, {
+        "value" : "3.75E1",
+        "count" : 1
+      }, {
+        "value" : "3.875E1",
+        "count" : 1
+      }, {
+        "value" : "4.0E1",
+        "count" : 1
+      }, {
+        "value" : "4.125E1",
+        "count" : 1
+      }, {
+        "value" : "4.25E1",
+        "count" : 1
+      }, {
+        "value" : "4.375E1",
+        "count" : 1
+      }, {
+        "value" : "4.5E1",
+        "count" : 1
+      }, {
+        "value" : "4.625E1",
+        "count" : 1
+      }, {
+        "value" : "4.75E1",
+        "count" : 1
+      }, {
+        "value" : "4.875E1",
+        "count" : 1
+      }, {
+        "value" : "5.0E1",
+        "count" : 1
+      } ]
+    } ],
+    "indexes" : [ {
+      "name" : "INDEX33555481",
+      "ddl" : null,
+      "unique" : false,
+      "columns" : [ ],
+      "descending" : [ ],
+      "sample_rows" : null,
+      "sample_distinct" : null,
+      "distinct" : null,
+      "leaf_blocks" : null,
+      "blevel" : null
+    }, {
+      "name" : "INDEX33555482",
+      "ddl" : null,
+      "unique" : true,
+      "columns" : [ "ID" ],
+      "descending" : [ false ],
+      "sample_rows" : 40,
+      "sample_distinct" : 40,
+      "distinct" : 40,
+      "leaf_blocks" : 1,
+      "blevel" : 0
+    }, {
+      "name" : "INDEX33555483",
+      "ddl" : null,
+      "unique" : false,
+      "columns" : [ "DEPT_ID" ],
+      "descending" : [ false ],
+      "sample_rows" : null,
+      "sample_distinct" : null,
+      "distinct" : null,
+      "leaf_blocks" : null,
+      "blevel" : null
+    }, {
+      "name" : "IX_STATUS",
+      "ddl" : "CREATE OR REPLACE INDEX \"JDBC_DEMO\".\"IX_STATUS\" ON \"JDBC_DEMO\".\"ORDERS\"(\"STATUS\" ASC) STORAGE(ON \"MAIN\", CLUSTERBTR)  WITHOUT CLU_REC_ADDR ;",
+      "unique" : false,
+      "columns" : [ "STATUS" ],
+      "descending" : [ false ],
+      "sample_rows" : 40,
+      "sample_distinct" : 2,
+      "distinct" : 2,
+      "leaf_blocks" : 1,
+      "blevel" : 0
+    } ],
+    "primary_key" : [ "ID" ],
+    "unique_keys" : [ ],
+    "foreign_keys" : [ {
+      "parent" : {
+        "schema" : "JDBC_DEMO",
+        "name" : "DEPT"
+      },
+      "columns" : [ "DEPT_ID" ],
+      "parent_columns" : [ "ID" ]
+    } ]
+  } ],
+  "source_plan" : {
+    "columns" : [ "PLAN_ID", "PLAN_NAME", "CREATE_TIME", "LEVEL_ID", "OPERATION", "TAB_NAME", "IDX_NAME", "SCAN_TYPE", "SCAN_RANGE", "ROW_NUMS", "BYTES", "COST", "CPU_COST", "IO_COST", "FILTER", "JOIN_COND", "ADVICE_INFO", "PSTART", "PSTOP" ],
+    "rows" : [ [ "2", "NULL", "2026-12-03 22:23:42.000000", "0", "NSET2", "NULL", "NULL", "NULL", "NULL", "10", "98", "1", "0", "0", "NULL", "NULL", "NULL", "0", "0" ], [ "2", "NULL", "2026-12-03 22:23:42.000000", "1", "PRJT2", "NULL", "NULL", "NULL", "NULL", "10", "98", "1", "0", "0", "NULL", "NULL", "NULL", "0", "0" ], [ "2", "NULL", "2026-12-03 22:23:42.000000", "2", "BLKUP2", "ORDERS", "IX_STATUS", "NULL", "NULL", "10", "98", "1", "0", "0", "NULL", "NULL", "NULL", "0", "0" ], [ "2", "NULL", "2026-12-03 22:23:42.000000", "3", "SSEK2", "ORDERS", "IX_STATUS[is_global(0)]", "ASC", "['已付','已付']", "10", "98", "1", "0", "0", "NULL", "NULL", "NULL", "0", "0" ] ]
+  }
+}

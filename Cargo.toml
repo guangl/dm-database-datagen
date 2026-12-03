@@ -10,7 +10,11 @@ documentation = "https://guangl.github.io/dm-database-datagen/"
 readme = "README.md"
 keywords = ["dameng", "dm-database", "datagen", "sql", "cli"]
 categories = ["command-line-utilities", "database"]
-include = ["/src/**", "/tests/**", "/jdbc/datagen-jdbc.jar", "/Cargo.lock", "/README.md", "/LICENSE"]
+include = [
+    "/src/**", "/tests/**", "/jdbc/src/**", "/jdbc/build.py", "/jdbc/datagen-jdbc.jar",
+    "/jdbc/THIRD-PARTY.txt", "/Cargo.lock", "/README.md", "/LICENSE",
+    "/CHANGELOG.md", "/CONTRIBUTING.md", "/SECURITY.md", "/CODE_OF_CONDUCT.md",
+]
 
 [[bin]]
 name = "datagen"

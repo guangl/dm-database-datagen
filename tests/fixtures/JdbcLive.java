@@ -75,19 +75,59 @@ public final class JdbcLive {
   }
 
   private String process(boolean offline, boolean success, String... args) throws Exception {
+    return process(new ProcessBuilder(args), offline, success);
+  }
+
+  private String process(ProcessBuilder p, boolean offline, boolean success) throws Exception {
     Path out = work.resolve("stdout.txt");
     Path err = work.resolve("stderr.txt");
-    ProcessBuilder p =
-        new ProcessBuilder(args).redirectOutput(out.toFile()).redirectError(err.toFile());
+    p.redirectOutput(out.toFile()).redirectError(err.toFile());
     for (String field : Arrays.asList("URL", "USER", "PASSWORD")) {
       if (offline) p.environment().remove("DM_SOURCE_JDBC_" + field);
-      if (!Arrays.asList(args).contains("--apply"))
-        p.environment().remove("DM_TARGET_JDBC_" + field);
+      if (!p.command().contains("--apply")) p.environment().remove("DM_TARGET_JDBC_" + field);
     }
     int status = p.start().waitFor();
     String stderr = new String(Files.readAllBytes(err), StandardCharsets.UTF_8);
-    check((status == 0) == success, args[0] + " exit=" + status + " " + stderr);
+    check((status == 0) == success, p.command().get(0) + " exit=" + status + " " + stderr);
     return success ? new String(Files.readAllBytes(out), StandardCharsets.UTF_8) : stderr;
+  }
+
+  private void windowsSqlFile(String sql) throws Exception {
+    Path input = work.resolve("中文 查询.sql");
+    Path json = work.resolve("中文 预览.json");
+    ProcessBuilder ps =
+        new ProcessBuilder(
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$env:DG_SQL_TEXT | Out-File -LiteralPath $env:DG_SQL_PATH");
+    ps.environment().put("DG_SQL_TEXT", sql);
+    ps.environment().put("DG_SQL_PATH", input.toString());
+    process(ps, true, true);
+    byte[] bytes = Files.readAllBytes(input);
+    check(
+        bytes.length > 2 && bytes[0] == (byte) 0xff && bytes[1] == (byte) 0xfe,
+        "Windows PowerShell Out-File should produce UTF-16LE with a BOM");
+    String console =
+        process(
+            false,
+            true,
+            cli,
+            "from-sql",
+            "--sql-file",
+            input.toString(),
+            "--output",
+            json.toString());
+    byte[] output = Files.readAllBytes(json);
+    check(
+        console.isEmpty() && output.length > 0 && output[0] == '{', "expected BOM-free JSON file");
+    JsonNode report = Main.JSON.readTree(output);
+    check(
+        report.path("mode").asText().equals("preview")
+            && report.path("generation_error").isNull()
+            && report.path("query").path("sql").asText().contains("编号"),
+        "Chinese SQL preview");
   }
 
   private void load(Schema src, Schema dst) throws Exception {
@@ -144,6 +184,19 @@ public final class JdbcLive {
             && rows.get(1).path("rows").asInt() == 12,
         rows.toString());
     dst.count("SELECT COUNT(*) FROM SYS.ALL_TABLES WHERE OWNER='{s}'", 0);
+    if (File.separatorChar == '\\') {
+      windowsSqlFile("SELECT ID AS \"编号\" FROM " + src.name + ".C");
+    }
+    ProcessBuilder sameDatabase =
+        new ProcessBuilder(cli, "from-sql", "--snapshot", snapshot, "--apply");
+    for (String field : Arrays.asList("URL", "USER", "PASSWORD")) {
+      sameDatabase
+          .environment()
+          .put("DM_TARGET_JDBC_" + field, System.getenv("DM_SOURCE_JDBC_" + field));
+    }
+    String refusal = process(sameDatabase, true, false);
+    check(refusal.contains("同一达梦库"), refusal);
+    src.count("SELECT COUNT(*) FROM {s}.C", 24);
     JsonNode applied =
         Main.JSON.readTree(
             process(

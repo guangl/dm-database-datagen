@@ -15,6 +15,7 @@
   <div class="layout">
     <nav aria-label="页内导航">
       <a href="#install">安装</a>
+      <a href="#windows">Windows 终端</a>
       <a href="#usage">查询与输出</a>
       <a href="#plugin">dameng-cli 插件</a>
       <a href="#shell">Shell 补全</a>
@@ -40,6 +41,15 @@ datagen --version</code></pre>
         <h3>从 crates.io 安装</h3>
         <p>首次发布 crate 后，可按包名安装。</p>
         <pre><code>cargo install --locked dm-database-datagen</code></pre>
+      </section>
+      <section id="windows">
+        <h2>Windows 安装与 PowerShell</h2>
+        <p>首次 Release 发布后，Windows PowerShell 5.1 和 PowerShell 7 均可使用安装器。默认安装到当前用户目录，也可用 <code>-ReleaseDir</code> 指向含平台二进制和 <code>SHA256SUMS</code> 的离线文件夹。</p>
+        <pre><code>Invoke-WebRequest -UseBasicParsing https://guangl.github.io/dm-database-datagen/install.ps1 -OutFile install.ps1
+.\install.ps1
+$env:Path = "$env:LOCALAPPDATA\Programs\datagen\bin;$env:Path"
+datagen generate --rows 2 -o "sample data.sql"</code></pre>
+        <p>同一程序可在 cmd.exe 中运行。<code>-o</code> 直接保存 UTF-8 输出。PowerShell 补全可以用 <code>datagen completions powershell | Out-String | Invoke-Expression</code> 加载。<a href="install.ps1" download>下载 PowerShell 安装器</a></p>
       </section>
       <section id="usage">
         <h2>查询与输出</h2>
@@ -71,8 +81,8 @@ datagen completions fish &gt; datagen.fish</code></pre>
       </section>
       <section id="releases">
         <h2>发布与校验</h2>
-        <p>每个版本提供 GNU/Linux x86_64、GNU/Linux ARM64、macOS Apple Silicon 和 Windows x64 二进制及对应的 <code>SHA256SUMS</code>。GNU/Linux 资产在 Ubuntu 24.04 构建。</p>
-        <p><a href="https://github.com/guangl/dm-database-datagen/releases">版本与校验文件</a> · <a href="https://crates.io/crates/dm-database-datagen">crates.io 包</a> · <a href="https://github.com/guangl/dm-database-datagen/blob/HEAD/LICENSE">Apache-2.0 许可证</a></p>
+        <p>发布目标覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 Windows x64、x86 和 ARM64。每个 Release 提供可执行文件、JDBC JAR 与 <code>SHA256SUMS</code>。GNU/Linux 资产在 Ubuntu 24.04 构建。</p>
+        <p><a href="https://github.com/guangl/dm-database-datagen/blob/main/CHANGELOG.md">更新日志</a> · <a href="https://github.com/guangl/dm-database-datagen/releases">版本与校验文件</a> · <a href="https://crates.io/crates/dm-database-datagen">crates.io 包</a> · <a href="https://github.com/guangl/dm-database-datagen/blob/HEAD/LICENSE">Apache-2.0 许可证</a></p>
       </section>
     </main>
   </div>

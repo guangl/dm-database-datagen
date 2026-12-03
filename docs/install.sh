@@ -31,7 +31,7 @@ main() {
                 esac
                 shift 2 ;;
             --bin-dir)
-                [ "$#" -ge 2 ] && [ -n "$2" ] || die 'Missing directory after --bin-dir'
+                [ -n "${2:-}" ] || die 'Missing directory after --bin-dir'
                 case $2 in --*) die 'Missing directory after --bin-dir' ;; esac
                 bin_dir=$2
                 shift 2 ;;

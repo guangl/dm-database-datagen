@@ -1,0 +1,17 @@
+name: 功能建议
+description: 提议新功能或改进现有工作流程
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: 使用场景
+      description: 你在执行什么任务，现有命令在哪一步无法满足需要？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 期望的行为
+      description: 可以用一组命令、示例输入和预期输出来描述改进后的体验。
+    validations:
+      required: true

@@ -1,5 +1,6 @@
 """Build datagen-jdbc.jar with Python 3.8+ and a Java 8+ JDK on PATH or in JAVA_HOME."""
 
+import argparse
 import hashlib
 import os
 from pathlib import Path
@@ -87,6 +88,11 @@ def pack(output, classes, jars):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=ROOT / "datagen-jdbc.jar",
+                        help="destination JAR (default: jdbc/datagen-jdbc.jar)")
+    destination = parser.parse_args().out.resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
     CACHE.mkdir(parents=True, exist_ok=True)
     jars = [dependency(*spec) for spec in DEPS]
     javac = str(Path(os.environ["JAVA_HOME"]) / "bin" / "javac") if os.environ.get("JAVA_HOME") else shutil.which("javac")
@@ -95,7 +101,7 @@ def main():
     version = subprocess.check_output([javac, "-version"], stderr=subprocess.STDOUT, text=True)
     level = ["-source", "8", "-target", "8"] if "1.8." in version else ["--release", "8"]
     sources = sorted((ROOT / "src/main/java").rglob("*.java"))
-    with tempfile.TemporaryDirectory(dir=ROOT) as temp:
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
         classes = Path(temp) / "classes"
         classes.mkdir()
         subprocess.run([javac, *level, "-encoding", "UTF-8", "-g:none", "-proc:none",
@@ -103,8 +109,8 @@ def main():
                         *map(str, sources)], check=True)
         output = Path(temp) / "datagen-jdbc.jar"
         pack(output, classes, jars)
-        output.replace(ROOT / output.name)
-    print(ROOT / "datagen-jdbc.jar")
+        output.replace(destination)
+    print(destination)
 
 
 if __name__ == "__main__":
