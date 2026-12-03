@@ -45,8 +45,8 @@ def pack(output, classes, jars):
         "META-INF/MANIFEST.MF": (
             "Manifest-Version: 1.0\r\nMain-Class: datagen.Main\r\n\r\n"
         ).encode("ascii"),
-        "META-INF/LICENSE": (ROOT.parent / "LICENSE").read_bytes(),
-        "META-INF/THIRD-PARTY.txt": (ROOT / "THIRD-PARTY.txt").read_bytes(),
+        "META-INF/LICENSE": (ROOT.parent / "LICENSE").read_text(encoding="utf-8").encode(),
+        "META-INF/THIRD-PARTY.txt": (ROOT / "THIRD-PARTY.txt").read_text(encoding="utf-8").encode(),
     }
     services = {}
     for jar in jars:

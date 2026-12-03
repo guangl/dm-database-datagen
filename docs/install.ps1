@@ -9,7 +9,7 @@ Installation directory. Defaults to %LOCALAPPDATA%\Programs\datagen\bin.
 .PARAMETER ReleaseDir
 Directory with SHA256SUMS and the selected Windows asset for an offline install.
 .PARAMETER Architecture
-Select x64, x86 or arm64, for example to match the architecture of an ODBC driver.
+Select the architecture of the datagen executable to install.
 The default is the native Windows OS architecture.
 #>
 [CmdletBinding()]

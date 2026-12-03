@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Set;
 import net.sf.jsqlparser.expression.JdbcNamedParameter;
 import net.sf.jsqlparser.expression.JdbcParameter;
+import net.sf.jsqlparser.expression.NumericBind;
 import net.sf.jsqlparser.parser.CCJSqlParser;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.parser.ParseException;
@@ -49,6 +50,7 @@ final class QueryTables {
     }
 
     static QueryTables parse(String sql, String schema) {
+        if (sql == null || sql.indexOf('\0') >= 0) throw new IllegalArgumentException("SQL 为空或包含空字符");
         try {
             CCJSqlParser parser = CCJSqlParserUtil.newParser(sql).withAllowComplexParsing(true);
             Statement statement = parser.Statement(); // consumes EOF, rejecting another statement
@@ -59,6 +61,12 @@ final class QueryTables {
             result.executable = sql;
             // The lexer distinguishes a statement terminator from semicolons in literals or comments.
             for (Token token = root.jjtGetFirstToken(); token != null; token = token.next) {
+                for (Token trivia = token.specialToken; trivia != null; trivia = trivia.specialToken) {
+                    if (trivia.image.startsWith("/*!") || (trivia.image.startsWith("/*")
+                            && trivia.image.indexOf("/*", 2) >= 0)) {
+                        throw new IllegalArgumentException("不支持嵌套或可执行注释");
+                    }
+                }
                 if (";".equals(token.image)) {
                     result.executable = sql.substring(0, token.absoluteBegin - 1);
                     break;
@@ -75,7 +83,7 @@ final class QueryTables {
     // Table node in JSqlParser, but its qualifier can be an alias.
     private void walk(SimpleNode node, Set<String> outer) {
         Object value = node.jjtGetValue();
-        if (value instanceof JdbcNamedParameter || value instanceof JdbcParameter) {
+        if (value instanceof JdbcNamedParameter || value instanceof JdbcParameter || value instanceof NumericBind) {
             throw new IllegalArgumentException("请先为查询参数提供实际值");
         }
         if ("PlainSelect".equals(node.toString()) && value instanceof PlainSelect) {
@@ -95,9 +103,9 @@ final class QueryTables {
                 Token alias = child.jjtGetFirstToken();
                 boolean recursive = "RECURSIVE".equalsIgnoreCase(alias.image);
                 String name = identifier(recursive ? alias.next.image : alias.image);
-                if (recursive) scope.add(name);
-                walk(child, scope);
+                // DM also permits recursive CTEs without the RECURSIVE keyword.
                 scope.add(name);
+                walk(child, scope);
             } else {
                 walk(child, scope);
             }

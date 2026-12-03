@@ -6,7 +6,7 @@
 
 ## 从当前源码开始
 
-在 GNU/Linux 上先安装 Rust 和 unixODBC 开发库。例如 Ubuntu 24.04 可用 `sudo apt-get install unixodbc-dev`。连接达梦时还需要注册与系统架构匹配的达梦 ODBC 驱动。macOS 可通过 `brew install unixodbc` 安装驱动管理器，Windows 使用系统 ODBC 管理器。
+在仓库根目录用 Rust 构建和安装。查询采集与测试库写入通过 Java 8+ 和内嵌 JDBC JAR 完成。
 
 ```sh
 cargo install --locked --path .
@@ -24,25 +24,36 @@ datagen generate --table app.demo --rows 2 > sample.sql
 # 第一行：INSERT INTO "APP"."DEMO" (ID, NAME) VALUES (1, 'row_1');
 ```
 
-要按实际查询和源库统计生成数据，将源库 ODBC 连接串放入 `DM_SOURCE_ODBC`（下例使用占位符）。以下命令从标准输入读取一条查询，将执行计划、表定义、统计和预计行数输出为 JSON。也可传入查询文件路径。
+### 用 JDBC 导出快照，再由 Rust 生成测试数据
 
-```sh
-export DM_SOURCE_ODBC='DSN=DM_SOURCE;UID=source_user;PWD=source_password'
-printf '%s\n' 'SELECT * FROM APP.ORDERS' | datagen from-sql --sql-file - > plan.json
-datagen from-sql --sql-file query.sql --max-rows 1000 > plan.json
-```
-
-默认执行预览。设置独立测试库的连接串 `DM_TARGET_ODBC` 并显式传入 `--apply` 后，命令才会创建目标对象并写数据。诊断信息写入标准错误，脚本可以用退出码判断命令是否成功。
-
-### 从一条查询生成测试数据
-
-在 PowerShell 中配置两个达梦 ODBC 数据源。下面的 DSN、用户名和口令均为占位符。`query.sql` 是 UTF-8 文件，也可以用 `--sql "SELECT ..."` 直接传入查询。
+在源库能访问的机器上，使用 Java 8 或更高版本运行 [datagen-jdbc.jar](jdbc/datagen-jdbc.jar)。包内包含达梦 JDBC 驱动。只有 Rust 可执行文件时，也可用 `datagen jdbc-jar -o datagen-jdbc.jar` 导出同一份 JAR。
 
 ```powershell
-$env:DM_SOURCE_ODBC = 'DSN=DM_SOURCE;UID=source_user;PWD=source_password'
-$env:DM_TARGET_ODBC = 'DSN=DM_TEST;UID=test_user;PWD=test_password'
-datagen from-sql --sql-file query.sql --scale 0.1 --max-rows 5000 > preview.json
-datagen from-sql --sql-file query.sql --scale 0.1 --max-rows 5000 --apply > result.json
+$env:DM_SOURCE_JDBC_URL = 'jdbc:dm://source-host:5236'
+$env:DM_SOURCE_JDBC_USER = 'source_user'
+$env:DM_SOURCE_JDBC_PASSWORD = 'source_password'
+java -jar datagen-jdbc.jar export --sql-file query.sql --out snapshot.json
+```
+
+将 `snapshot.json` 交给 Rust。这个 UTF-8 文件包含版本、原始 SQL、默认模式、源库标识、基表及其依赖的 DDL、统计信息和源执行计划。可把文件复制到测试环境，直接在本地预览预计生成的行数；预览快照时只需 `datagen`。
+
+```powershell
+datagen from-sql --snapshot snapshot.json --scale 0.1 --max-rows 5000 -o preview.json
+```
+
+在测试环境配置目标连接后，加上 `--apply`。Rust 生成各表的测试行，自动调用内嵌 JAR 批量写入，并在报告中返回目标执行计划。表数据量较大时，临时目录需能容纳一次生成的行文件，程序结束时会清理。
+
+```powershell
+$env:DM_TARGET_JDBC_URL = 'jdbc:dm://test-host:5236'
+$env:DM_TARGET_JDBC_USER = 'test_user'
+$env:DM_TARGET_JDBC_PASSWORD = 'test_password'
+datagen from-sql --snapshot snapshot.json --scale 0.1 --max-rows 5000 --apply -o result.json
+```
+
+源库和测试库可从同一台机器访问时，也可一步执行。Rust 会调用 JAR 生成临时快照，再走同一套读取和写入流程。Java 从 `JAVA_HOME` 或 `PATH` 查找。数据库地址、账号和密码使用上例中的环境变量，示例值均为占位符。
+
+```powershell
+datagen from-sql --sql-file query.sql --scale 0.1 --max-rows 5000 --apply -o result.json
 ```
 
 - **采集。** 支持单条只读 SELECT，包括 JOIN、WITH 和子查询。未限定的表名使用源连接的当前模式。源账号需要能解释查询，读取相关表的目录视图和已有统计，并调用达梦的 `TABLEDEF`、`INDEXDEF` 及 `DBMS_STATS` 统计展示接口。程序也会沿外键找到查询未直接引用的父表。
@@ -67,7 +78,7 @@ Windows 的本地文件为 `target\release\datagen.exe`。推送源码后，可�
 
 ## GNU/Linux 安装与 Shell 补全
 
-发布包提供 x86_64 和 ARM64 两种 GNU/Linux 二进制，构建环境为 Ubuntu 24.04。安装器需要 `curl`、`sha256sum` 及 unixODBC 运行库（Ubuntu 24.04 对应 `libodbc2`）。首次发布后，以下命令将校验下载文件的 SHA-256 并安装到当前用户目录。
+发布包提供 x86_64 和 ARM64 两种 GNU/Linux 二进制，构建环境为 Ubuntu 24.04。安装器需要 `curl` 和 `sha256sum`。首次发布后，以下命令将校验下载文件的 SHA-256 并安装到当前用户目录。
 
 ```sh
 curl -fsSLo install.sh https://guangl.github.io/dm-database-datagen/install.sh
@@ -89,7 +100,9 @@ sh scripts/test-shell.sh target/release/datagen
 cargo package --locked
 ```
 
-在两个专用 DM8 测试库配置好 `DM_SOURCE_ODBC`、`DM_TARGET_ODBC` 后，可运行 `cargo test --locked --test from_sql_live -- --ignored` 验证真实双库流程。测试使用各自新建的临时模式准备样本并在结束时清理，两端账号均需相应的建模和写入权限。
+要从 Java 源码重新打包，在仓库根目录配置 JDK 和 Python 3 后执行 `python jdbc/build.py`。构建脚本校验依赖的 SHA-256，生成 `jdbc/datagen-jdbc.jar`。
+
+安装 JDK 并为两个专用 DM8 测试库配置好 `DM_SOURCE_JDBC_*`、`DM_TARGET_JDBC_*` 后，可运行 `cargo test --locked --test from_sql_live -- --ignored` 验证真实双库流程。测试使用各自新建的临时模式准备样本并在结束时清理，两端账号均需相应的建模和写入权限。
 
 GitHub Actions 在 Linux x86_64、Linux ARM64、Apple Silicon 和 Windows x86_64 上编译并测试。Linux 还运行 Shell 冒烟测试，x86_64 Linux 会用真实的 `dm` 安装并调用插件。
 

@@ -26,12 +26,12 @@
       <section id="install">
         <h2>安装</h2>
         <h3>从当前源码安装</h3>
-        <p>安装 Rust 与 ODBC 开发库后，在仓库根目录运行以下命令。</p>
+        <p>安装 Rust 后，在仓库根目录运行以下命令。</p>
         <pre><code>cargo install --locked --path .
 datagen --help</code></pre>
-        <p>Ubuntu 24.04 使用 <code>unixodbc-dev</code>，macOS 使用 Homebrew 的 <code>unixodbc</code>，Windows 使用系统 ODBC 管理器。连接数据库还需安装并配置对应架构的达梦 ODBC 驱动。</p>
+        <p>在线采集和写入测试库需要 Java 8 或更高版本。达梦 JDBC 驱动已打入随程序提供的 JAR。</p>
         <h3>GNU/Linux 二进制</h3>
-        <p>首次 Release 发布后，x86_64 和 ARM64 主机可使用安装脚本。脚本会验证 SHA-256，并将程序安装到 <code>~/.local/bin</code>。需要 <code>curl</code>、<code>sha256sum</code> 和 unixODBC 运行库。</p>
+        <p>首次 Release 发布后，x86_64 和 ARM64 主机可使用安装脚本。脚本会使用 <code>curl</code> 下载程序，验证 SHA-256，并安装到 <code>~/.local/bin</code>。</p>
         <pre><code>curl -fsSLo install.sh https://guangl.github.io/dm-database-datagen/install.sh
 sh install.sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -43,9 +43,12 @@ datagen --version</code></pre>
       </section>
       <section id="usage">
         <h2>查询与输出</h2>
-        <p>配置 <code>DM_SOURCE_ODBC</code> 后，从管道传入 SELECT 查询，把源库的执行计划和预计生成行数保存为 JSON。也可通过 <code>--sql-file query.sql</code> 传入文件。</p>
-        <pre><code>printf '%s\n' 'SELECT * FROM APP.ORDERS' | datagen from-sql --sql-file - &gt; plan.json</code></pre>
-        <p>默认执行预览。写入测试库时需要配置 <code>DM_TARGET_ODBC</code> 并传入 <code>--apply</code>。运行 <code>datagen from-sql --help</code> 可查看缩放比例、行数上限与种子参数。</p>
+        <p>设置 <code>DM_SOURCE_JDBC_URL</code>、<code>DM_SOURCE_JDBC_USER</code> 和 <code>DM_SOURCE_JDBC_PASSWORD</code> 后，可从源库导出 SQL 涉及的定义、统计和执行计划。</p>
+        <pre><code>datagen jdbc-jar -o datagen-jdbc.jar
+java -jar datagen-jdbc.jar export --sql-file query.sql --out snapshot.json
+datagen from-sql --snapshot snapshot.json -o preview.json</code></pre>
+        <p>在测试环境设置对应的 <code>DM_TARGET_JDBC_URL</code>、<code>DM_TARGET_JDBC_USER</code> 和 <code>DM_TARGET_JDBC_PASSWORD</code> 后，可用快照生成数据。两库均可访问时也可直接传入 SQL 文件，由 Rust 自动调用 JAR。</p>
+        <pre><code>datagen from-sql --snapshot snapshot.json --scale 0.1 --apply -o result.json</code></pre>
         <p>离线生成两列测试记录时，可以直接将 SQL 写入文件。</p>
         <pre><code>datagen generate --table app.demo --rows 2 &gt; sample.sql</code></pre>
       </section>
