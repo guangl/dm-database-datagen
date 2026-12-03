@@ -1,11 +1,9 @@
-use std::{char, io::Read};
+use std::char;
 
 use anyhow::{Context, Result, ensure};
 
-/// Read the Unicode formats emitted by SQL editors and PowerShell's Out-File.
-pub fn read_sql(mut input: impl Read) -> Result<String> {
-    let mut bytes = Vec::new();
-    input.read_to_end(&mut bytes)?;
+/// Decode the Unicode formats emitted by SQL editors and PowerShell's Out-File.
+pub fn decode_sql(bytes: Vec<u8>) -> Result<String> {
     let decode_unit = match bytes.as_slice() {
         [0xff, 0xfe, ..] => u16::from_le_bytes,
         [0xfe, 0xff, ..] => u16::from_be_bytes,
@@ -38,14 +36,14 @@ mod tests {
                 .into_iter()
                 .chain(sql.encode_utf16().flat_map(encode))
                 .collect();
-            assert_eq!(read_sql(bytes.as_slice()).unwrap(), sql);
+            assert_eq!(decode_sql(bytes).unwrap(), sql);
         }
     }
 
     #[test]
     fn rejects_truncated_utf16_unpaired_surrogates_and_invalid_utf8() {
         for bytes in [&[0xff, 0xfe, 0][..], &[0xfe, 0xff, 0xd8, 0], &[0xff]] {
-            assert!(read_sql(bytes).is_err());
+            assert!(decode_sql(bytes.to_vec()).is_err());
         }
     }
 }

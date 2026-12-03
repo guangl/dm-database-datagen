@@ -1,19 +1,16 @@
-use std::{
-    fs::File,
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgGroup, Args};
 use serde::Serialize;
+use tokio::io::AsyncReadExt;
 
 use crate::{
     jdbc::Bridge,
     model::{Table, TableName},
     query::Analysis,
     snapshot::{ExecutionPlan, Snapshot},
-    sql_input::read_sql,
+    sql_input::decode_sql,
     synthesize::Generator,
 };
 
@@ -63,49 +60,64 @@ impl Options {
 }
 
 #[derive(Serialize)]
-struct RowCount<'a> {
-    table: &'a TableName,
+struct RowCount {
+    table: TableName,
     rows: usize,
 }
 
 #[derive(Serialize)]
-struct Report<'a> {
+pub struct Report {
     mode: &'static str,
-    query: &'a Analysis,
-    tables: &'a [Table],
-    source_plan: &'a ExecutionPlan,
-    planned_rows: Vec<RowCount<'a>>,
+    query: Analysis,
+    tables: Vec<Table>,
+    source_plan: ExecutionPlan,
+    planned_rows: Vec<RowCount>,
     warnings: Vec<String>,
     generation_error: Option<String>,
     target_plan: Option<ExecutionPlan>,
 }
 
-pub fn run(options: Options, mut output: impl Write) -> Result<()> {
+pub async fn run(options: Options) -> Result<Report> {
     ensure!(
         options.scale.is_finite() && options.scale > 0.0,
         "--scale 必须是正有限数"
     );
     ensure!(options.max_rows > 0, "--max-rows 必须大于零");
-    let bridge = (options.snapshot.is_none() || options.apply)
-        .then(Bridge::new)
-        .transpose()?;
+    let bridge = if options.snapshot.is_none() || options.apply {
+        Some(Bridge::new().await?)
+    } else {
+        None
+    };
     let snapshot = if let Some(file) = options.snapshot {
-        Snapshot::read(&file)?
+        log::info!("读取输入快照");
+        Snapshot::read(&file).await?
     } else {
         let sql = match (options.sql, options.sql_file) {
             (Some(sql), None) => sql,
             (None, Some(path)) if path == Path::new("-") => {
-                read_sql(io::stdin().lock()).context("从标准输入读取 SQL 失败")?
+                let mut bytes = Vec::new();
+                tokio::io::stdin()
+                    .read_to_end(&mut bytes)
+                    .await
+                    .context("从标准输入读取 SQL 失败")?;
+                decode_sql(bytes)?
             }
             (None, Some(path)) => {
-                let file = File::open(&path)
-                    .with_context(|| format!("打开 SQL 文件 {} 失败", path.display()))?;
-                read_sql(file).with_context(|| format!("读取 SQL 文件 {} 失败", path.display()))?
+                let bytes = tokio::fs::read(&path)
+                    .await
+                    .with_context(|| format!("读取 SQL 文件 {} 失败", path.display()))?;
+                decode_sql(bytes)
+                    .with_context(|| format!("解码 SQL 文件 {} 失败", path.display()))?
             }
             _ => bail!("需要 --sql、--sql-file 或 --snapshot"),
         };
-        bridge.as_ref().expect("SQL input uses JDBC").export(&sql)?
+        bridge
+            .as_ref()
+            .expect("SQL input uses JDBC")
+            .export(&sql)
+            .await?
     };
+    log::info!("分析查询和 {} 张表的统计信息", snapshot.tables.len());
     let analysis = snapshot.analyze()?;
     let tables = &snapshot.tables;
     let generator = Generator::new(
@@ -116,40 +128,49 @@ pub fn run(options: Options, mut output: impl Write) -> Result<()> {
         options.seed,
         &analysis,
     );
-    let mut report = Report {
-        mode: if options.apply { "applied" } else { "preview" },
-        query: &analysis,
-        tables,
-        source_plan: &snapshot.source_plan,
-        planned_rows: vec![],
-        warnings: vec![],
-        generation_error: None,
-        target_plan: None,
-    };
+    let mut planned_rows = Vec::new();
+    let mut warnings = Vec::new();
+    let mut generation_error = None;
+    let mut target_plan = None;
     match generator {
         Ok(generator) => {
-            report.planned_rows = generator
-                .order()
-                .iter()
-                .map(|&i| RowCount {
-                    table: &tables[i].name,
-                    rows: generator.row_count(i),
-                })
-                .collect();
-            report.warnings.extend_from_slice(generator.warnings());
+            for &i in generator.order() {
+                let rows = generator.row_count(i);
+                log::debug!("表 {} 计划生成 {rows} 行", tables[i].name);
+                planned_rows.push(RowCount {
+                    table: tables[i].name.clone(),
+                    rows,
+                });
+            }
+            warnings.extend_from_slice(generator.warnings());
+            if !warnings.is_empty() {
+                log::warn!("生成计划有 {} 条警告，详见报告 warnings", warnings.len());
+            }
             if options.apply {
-                report.target_plan = Some(
+                log::info!("开始按外键依赖顺序生成测试行");
+                target_plan = Some(
                     bridge
                         .as_ref()
                         .expect("apply uses JDBC")
-                        .apply(&snapshot, &generator)?,
+                        .apply(&snapshot, &generator)
+                        .await?,
                 );
             }
         }
-        Err(error) if !options.apply => report.generation_error = Some(format!("{error:#}")),
+        Err(error) if !options.apply => {
+            log::warn!("无法生成测试行，详见报告 generation_error");
+            generation_error = Some(format!("{error:#}"));
+        }
         Err(error) => return Err(error),
     }
-    serde_json::to_writer_pretty(&mut output, &report).map_err(io::Error::from)?;
-    writeln!(output)?;
-    Ok(())
+    Ok(Report {
+        mode: if options.apply { "applied" } else { "preview" },
+        query: analysis,
+        tables: snapshot.tables,
+        source_plan: snapshot.source_plan,
+        planned_rows,
+        warnings,
+        generation_error,
+        target_plan,
+    })
 }

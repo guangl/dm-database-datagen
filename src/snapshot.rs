@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     model::{Table, TableName},
@@ -14,6 +14,17 @@ use crate::{
 };
 
 pub const FORMAT_VERSION: u32 = 1;
+
+pub(crate) async fn read_json<T: DeserializeOwned + Send + 'static>(path: &Path) -> Result<T> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let file = File::open(&path).with_context(|| format!("打开 {} 失败", path.display()))?;
+        serde_json::from_reader(BufReader::new(file))
+            .with_context(|| format!("读取 JSON 文件 {} 失败", path.display()))
+    })
+    .await
+    .context("读取 JSON 文件的任务中断")?
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct ExecutionPlan {
@@ -33,10 +44,8 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn read(path: &Path) -> Result<Self> {
-        let file = File::open(path).with_context(|| format!("打开快照 {} 失败", path.display()))?;
-        let snapshot: Self = serde_json::from_reader(BufReader::new(file))
-            .with_context(|| format!("读取 JDBC 导出的 JSON 快照 {} 失败", path.display()))?;
+    pub async fn read(path: &Path) -> Result<Self> {
+        let snapshot: Self = read_json(path).await.context("读取 JDBC 导出的快照失败")?;
         ensure!(
             snapshot.format_version == FORMAT_VERSION,
             "不支持快照版本 {}，需要版本 {FORMAT_VERSION}",

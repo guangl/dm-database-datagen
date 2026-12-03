@@ -26,6 +26,18 @@ datagen generate --table app.demo --rows 2 > sample.sql
 # 第一行：INSERT INTO "APP"."DEMO" (ID, NAME) VALUES (1, 'row_1');
 ```
 
+### 查看运行日志
+
+`generate` 和 `from-sql` 默认以 `info` 级别向标准错误输出带时间戳的阶段和耗时。用 `--log-level debug` 可查看长时间生成 SQL 时的行数进度，以及快照中每张表的计划行数。用 `2>` 可将日志单独保存。
+
+```sh
+datagen from-sql --snapshot snapshot.json --log-level debug -o preview.json 2> datagen.log
+```
+
+也可用环境变量 `DATAGEN_LOG_LEVEL` 设置默认级别，命令行参数优先。支持 `off`、`error`、`warn`、`info`、`debug` 和 `trace`。使用 `off` 时，命令失败仍会给出诊断和非零退出码。
+
+SQL 和用于 JDBC 导入的测试行分批异步写出，保留生成顺序。CLI 异步等待 JDBC 子进程，每等待 30 秒报告一次当前动作和已用时间。
+
 ### 用 JDBC 导出快照，再由 Rust 生成测试数据
 
 在源库能访问的机器上，使用 Java 8 或更高版本运行 [datagen-jdbc.jar](jdbc/datagen-jdbc.jar)。包内包含达梦 JDBC 驱动。只有 Rust 可执行文件时，也可用 `datagen jdbc-jar -o datagen-jdbc.jar` 导出同一份 JAR。

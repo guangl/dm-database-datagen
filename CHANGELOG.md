@@ -13,6 +13,7 @@
 
 ### 命令行与分发
 
+- `generate` 和 `from-sql` 支持用 `--log-level` 或 `DATAGEN_LOG_LEVEL` 调节标准错误日志。SQL 和测试行分批异步写出，长时间等待 JDBC 时会定时报告进度。
 - 支持作为 `dameng-cli` 插件安装并通过 `dm datagen` 调用。独立 CLI 可为 Bash、Zsh、Fish 和 PowerShell 生成补全脚本。
 - `--sql-file` 支持 UTF-8 和带 BOM 的 UTF-16，传入 `-` 时从标准输入读取。两个生成命令均可用 `-o` 保存无 BOM 的 UTF-8 文件。
 - 提供 GNU/Linux 和 Windows 安装脚本、按架构命名的 Release 资产及 SHA-256 校验清单。Windows 安装器支持从本地发布文件夹离线安装。

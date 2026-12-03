@@ -1,18 +1,18 @@
 use std::{
-    env,
-    fs::{self, File},
-    io::{BufReader, BufWriter, Write},
+    env, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use tempfile::TempDir;
+use tokio::{fs::File, io::AsyncWriteExt, process::Command};
 
 use crate::{
     model::Table,
-    snapshot::{ExecutionPlan, FORMAT_VERSION, Snapshot},
+    snapshot::{ExecutionPlan, FORMAT_VERSION, Snapshot, read_json},
     synthesize::Generator,
 };
 
@@ -24,21 +24,25 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub fn new() -> Result<Self> {
-        let mut builder = tempfile::Builder::new();
-        builder.prefix("datagen-jdbc-");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let work = builder.tempdir().context("创建 JDBC 临时工作目录失败")?;
-        let jar = work.path().join("datagen-jdbc.jar");
-        fs::write(&jar, JAR)?;
-        Ok(Self { work, jar })
+    pub async fn new() -> Result<Self> {
+        tokio::task::spawn_blocking(|| {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix("datagen-jdbc-");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(fs::Permissions::from_mode(0o700));
+            }
+            let work = builder.tempdir().context("创建 JDBC 临时工作目录失败")?;
+            let jar = work.path().join("datagen-jdbc.jar");
+            fs::write(&jar, JAR).context("写入 JDBC JAR 失败")?;
+            Ok(Self { work, jar })
+        })
+        .await
+        .context("准备 JDBC 工作目录的任务中断")?
     }
 
-    fn invoke(&self, action: &str, files: &[(&str, &Path)]) -> Result<()> {
+    async fn invoke(&self, action: &str, files: &[(&str, &Path)]) -> Result<()> {
         let java = env::var_os("JAVA_HOME")
             .filter(|v| !v.is_empty())
             .map(|home| {
@@ -66,24 +70,48 @@ impl Bridge {
         for key in ["URL", "USER", "PASSWORD"] {
             command.env_remove(format!("{unused}{key}"));
         }
-        let status = command
+        let start = Instant::now();
+        log::info!("启动 JDBC {action}");
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .status()
+            .kill_on_drop(true)
+            .spawn()
             .context("无法启动 Java，请设置 JAVA_HOME 或将 java 加入 PATH")?;
-        ensure!(status.success(), "JDBC {action} 失败（{status}）");
+        let status = loop {
+            tokio::select! {
+                status = child.wait() => break status,
+                _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                    log::info!("JDBC {action} 仍在运行，已等待 {} 秒", start.elapsed().as_secs());
+                }
+            }
+        }
+        .with_context(|| format!("等待 JDBC {action} 失败"))?;
+        let seconds = start.elapsed().as_secs_f64();
+        ensure!(
+            status.success(),
+            "JDBC {action} 失败（{status}），耗时 {seconds:.2} 秒"
+        );
+        log::info!("JDBC {action} 完成，耗时 {seconds:.2} 秒");
         Ok(())
     }
 
-    pub fn export(&self, sql: &str) -> Result<Snapshot> {
+    pub async fn export(&self, sql: &str) -> Result<Snapshot> {
         let input = self.work.path().join("query.sql");
         let snapshot = self.work.path().join("snapshot.json");
-        fs::write(&input, sql)?;
-        self.invoke("export", &[("--sql-file", &input), ("--out", &snapshot)])?;
-        Snapshot::read(&snapshot)
+        tokio::fs::write(&input, sql)
+            .await
+            .context("写入 JDBC 查询文件失败")?;
+        self.invoke("export", &[("--sql-file", &input), ("--out", &snapshot)])
+            .await?;
+        Snapshot::read(&snapshot).await
     }
 
-    pub fn apply(&self, snapshot: &Snapshot, generator: &Generator<'_>) -> Result<ExecutionPlan> {
+    pub async fn apply(
+        &self,
+        snapshot: &Snapshot,
+        generator: &Generator<'_>,
+    ) -> Result<ExecutionPlan> {
         #[derive(Serialize)]
         struct Manifest<'a> {
             format_version: u32,
@@ -109,20 +137,14 @@ impl Bridge {
                 .map(|i| generator.row_count(i))
                 .collect(),
         };
-        let mut manifest_file = BufWriter::new(File::create(&manifest_path)?);
-        serde_json::to_writer(&mut manifest_file, &manifest)?;
-        manifest_file.flush()?;
-        drop(manifest_file);
         {
-            let mut rows = BufWriter::new(File::create(&rows_path)?);
-            for &i in generator.order() {
-                for j in 0..generator.row_count(i) {
-                    serde_json::to_writer(&mut rows, &generator.row(i, j)?)?;
-                    rows.write_all(b"\n")?;
-                }
-            }
-            rows.flush()?;
+            let mut file = File::create(&manifest_path).await?;
+            file.write_all(&serde_json::to_vec(&manifest)?).await?;
+            file.flush().await?;
         }
+        write_rows(&rows_path, generator)
+            .await
+            .context("生成 JDBC 测试行文件失败")?;
         self.invoke(
             "apply",
             &[
@@ -130,8 +152,36 @@ impl Bridge {
                 ("--rows", &rows_path),
                 ("--out", &plan_path),
             ],
-        )?;
-        serde_json::from_reader(BufReader::new(File::open(&plan_path)?))
+        )
+        .await?;
+        read_json(&plan_path)
+            .await
             .context("测试数据已写入，读取测试库执行计划失败")
     }
+}
+
+async fn write_rows(path: &Path, generator: &Generator<'_>) -> Result<()> {
+    const BATCH_BYTES: usize = 64 * 1024;
+    let mut rows = File::create(path).await?;
+    let mut batch = Vec::with_capacity(BATCH_BYTES);
+    for (position, &table) in generator.order().iter().enumerate() {
+        let count = generator.row_count(table);
+        log::debug!(
+            "生成表 {}/{} 的 {} 行测试数据",
+            position + 1,
+            generator.order().len(),
+            count
+        );
+        for row in 0..count {
+            serde_json::to_writer(&mut batch, &generator.row(table, row)?)?;
+            batch.push(b'\n');
+            if batch.len() >= BATCH_BYTES {
+                rows.write_all(&batch).await?;
+                batch.clear();
+            }
+        }
+    }
+    rows.write_all(&batch).await?;
+    rows.flush().await?;
+    Ok(())
 }
