@@ -9,6 +9,7 @@
 - `datagen generate` 可将指定行数的 `INSERT` 语句写到标准输出或文件，支持 `SCHEMA.TABLE` 表名。
 - `datagen from-sql` 可根据 SELECT 查询采集源库的表、列、索引统计与执行计划，并以 JSON 预览各表的生成行数。指定 `--apply` 后，程序按外键依赖顺序向独立测试库写入数据。
 - 新增 JDBC 快照工作流。可用 `datagen jdbc-jar -o datagen-jdbc.jar` 导出内嵌工具，在源库侧运行 `java -jar datagen-jdbc.jar export`，再用 `datagen from-sql --snapshot` 在另一台机器上预览或写入。
+- 当报告输出和输入快照指向同一文件时，`from-sql` 会在写入前报错，保留原始快照。此检查也适用于同一文件的不同路径。
 
 ### 命令行与分发
 

@@ -46,6 +46,22 @@ pub struct Options {
     apply: bool,
 }
 
+impl Options {
+    pub fn check_output(&self, output: &Path) -> Result<()> {
+        // A report cannot be imported as a snapshot. Keep the reusable input intact.
+        if let Some(input) = &self.snapshot
+            && output.try_exists()?
+            && input.try_exists()?
+        {
+            ensure!(
+                !same_file::is_same_file(input, output).context("核对快照与报告的文件身份失败")?,
+                "报告路径与输入快照相同"
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize)]
 struct RowCount<'a> {
     table: &'a TableName,

@@ -83,6 +83,9 @@ fn run(command: Command) -> Result<()> {
     let Some(path) = path else {
         return write_command(command, io::stdout().lock());
     };
+    if let Command::FromSql { options, .. } = &command {
+        options.check_output(&path)?;
+    }
     match fs::symlink_metadata(&path) {
         Ok(metadata) => ensure!(
             metadata.is_file(),
