@@ -23,6 +23,14 @@ with tempfile.TemporaryDirectory() as directory:
     assert config.read_bytes() == initial
     subprocess.run([BIN, "capture"], cwd=root, check=True)
     new_case = (root / "case.json").read_bytes()
+    load = root / "load.sql"
+    run("sql", "--case", root / "case.json", "--layout", config, "-o", load)
+    inserts = [line for line in load.read_text().splitlines() if line.startswith("INSERT")]
+    assert inserts == [
+        'INSERT INTO "APP"."ORDERS" ("ID","TENANT","STATUS") VALUES (1,1,1);',
+        'INSERT INTO "APP"."ITEMS" ("ID","ORDER_ID") VALUES (1,1);',
+        'INSERT INTO "APP"."ITEMS" ("ID","ORDER_ID") VALUES (2,1);',
+    ]
     snapshot_toml = root / "snapshot.toml"
     groups_csv = root / "groups.csv"
     file_args = ["--layout", config, "--groups", groups_csv, "--snapshot", snapshot_toml]

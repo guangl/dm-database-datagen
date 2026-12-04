@@ -6,6 +6,8 @@
 
 ### 文件输入
 
+- 增加[订单与明细 Demo](examples/README.md)，提供从初始化到生成装载脚本的命令和预期结果。
+
 - 默认手写输入采用 TOML 快照与 CSV 分组，历史执行计划和运行指标也支持 CSV。`datagen init` 生成可立即运行的三个样例文件。原有 JSON 输入兼容。
 
 - 移除 JDBC 驱动、Java 桥接程序、`jdbc-jar` 和在线写入选项 `--apply`。已有 v1 快照和 v1/v2 复现包继续可用。

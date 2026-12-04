@@ -6,6 +6,18 @@
 
 [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [社区行为准则](CODE_OF_CONDUCT.md)
 
+## 先跑一个订单 Demo
+
+安装 datagen 后，在空目录运行：
+
+```sh
+datagen init
+datagen capture
+datagen repro sql --case case.json --layout datagen.toml -o load.sql
+```
+
+打开 `load.sql`，会看到一笔订单和两条引用该订单的明细，共三条 INSERT。三个输入文件由第一条命令生成。分组计数的含义和预期 SQL 见[完整 Demo](examples/README.md)。
+
 ## 从文件开始
 
 `datagen` 离线读取文件。普通查询分析只需一份 SELECT 文件。生成与实际表结构匹配的测试行时，请提供 UTF-8 TOML 快照，包含 SQL、默认模式、表定义、统计信息和执行计划。可直接编辑[完整示例](examples/snapshot.toml)。

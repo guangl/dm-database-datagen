@@ -18,6 +18,7 @@
           <nav aria-label="章节导航">
       <a href="#install">安装</a>
       <a href="#windows">Windows 终端</a>
+      <a href="#demo">订单 Demo</a>
       <a href="#usage">查询与输出</a>
       <a href="#repro">双表查询复现</a>
       <a href="#plugin">dameng-cli 插件</a>
@@ -67,6 +68,14 @@ datagen --version</code></pre>
 $env:Path = "$env:LOCALAPPDATA\Programs\datagen\bin;$env:Path"
 datagen generate --rows 2 -o "sample data.sql"</code></pre>
         <p>同一程序可在 cmd.exe 中运行。<code>-o</code> 直接保存 UTF-8 输出。PowerShell 补全可以用 <code>datagen completions powershell | Out-String | Invoke-Expression</code> 加载。<a href="install.ps1" download>下载 PowerShell 安装器</a></p>
+      </section>
+      <section id="demo">
+        <h2>订单 Demo</h2>
+        <p>安装完成后，在空目录运行以下命令。第一条命令生成 TOML 和 CSV 样例，第二条生成复现包，第三条生成 SQL 脚本。</p>
+        <pre><code>datagen init
+datagen capture
+datagen repro sql --case case.json --layout datagen.toml -o load.sql</code></pre>
+        <p>打开 <code>load.sql</code>，前三条 INSERT 分别生成一笔订单和两条明细。两条明细的 <code>ORDER_ID</code> 都是 1。<a href="https://github.com/guangl/dm-database-datagen/blob/main/examples/README.md">查看样例数据和完整结果</a></p>
       </section>
       <section id="usage">
         <h2>查询与输出</h2>

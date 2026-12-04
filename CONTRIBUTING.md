@@ -9,6 +9,7 @@
 | `src/cli/` | 命令行参数、子命令实现和插件入口 |
 | `src/query/` | SQL 文件解码和查询分析 |
 | `src/snapshot/`、`src/synthesize/` | 快照格式、表结构模型和测试数据合成 |
+| `examples/` | 内置 TOML 和 CSV 样例，以及[订单 Demo](examples/README.md) |
 | `tests/` | 顶层为 Cargo 集成测试，`platform/` 验证 Shell 和安装器，`repro/` 验证文件复现流程，`fixtures/` 存放共享样例 |
 | `scripts/` | 覆盖率采集与阈值检查 |
 | `docs/` | GitHub Pages 站点和公开安装脚本 |
@@ -22,6 +23,13 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo run --locked -- generate --table app.demo --rows 2
+```
+
+修改样例或复现包格式后，运行以下回归命令。它会在临时目录执行 `init` 和 `capture`，核对订单 Demo 的三条 INSERT，并比较两种输入格式生成的结果。
+
+```sh
+cargo build --locked
+python3 tests/repro/roundtrip.py target/debug/datagen
 ```
 
 ## 提交变更
