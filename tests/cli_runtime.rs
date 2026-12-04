@@ -84,23 +84,22 @@ fn downstream_closing_the_sql_pipe_is_success() -> Result<()> {
 }
 
 #[test]
-fn jdbc_failure_keeps_existing_report_and_surfaces_the_error() -> Result<()> {
+fn invalid_snapshot_keeps_existing_report_and_surfaces_the_error() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let report = dir.path().join("report.json");
     fs::write(&report, "existing report")?;
     let mut command = datagen();
     command
         .args(["from-sql", "--snapshot"])
-        .arg(SNAPSHOT)
-        .args(["--apply", "--output"])
-        .arg(&report)
-        .env("JAVA_HOME", dir.path().join("missing-jdk"));
+        .arg(dir.path().join("missing.json"))
+        .arg("--output")
+        .arg(&report);
     for level in ["off", "error"] {
         let result = command.env("DATAGEN_LOG_LEVEL", level).output()?;
         assert!(!result.status.success());
         assert!(result.stdout.is_empty());
         let diagnostic = String::from_utf8(result.stderr)?;
-        assert!(diagnostic.contains("Java"), "{diagnostic}");
+        assert!(diagnostic.contains("missing.json"), "{diagnostic}");
         assert_eq!(
             diagnostic.contains("ERROR"),
             level == "error",
@@ -112,46 +111,57 @@ fn jdbc_failure_keeps_existing_report_and_surfaces_the_error() -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
 #[test]
-fn jdbc_apply_receives_the_complete_spool_and_returns_its_plan() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = tempfile::tempdir()?;
-    let bin = dir.path().join("bin");
-    fs::create_dir(&bin)?;
-    let java = bin.join("java");
-    fs::write(
-        &java,
-        r#"#!/bin/sh
-set -eu
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        --rows) rows=$2; shift ;;
-        --manifest) manifest=$2; shift ;;
-        --out) out=$2; shift ;;
-    esac
-    shift
-done
-test -s "$manifest"
-test "$(wc -l < "$rows")" -eq 22
-echo "child process stdout"
-echo '{"columns":["OP"],"rows":[["fixture-plan"]]}' > "$out"
-"#,
-    )?;
-    fs::set_permissions(&java, fs::Permissions::from_mode(0o700))?;
+fn snapshot_rows_are_written_in_dependency_order() -> Result<()> {
     let result = datagen()
-        .args(["from-sql", "--snapshot"])
-        .arg(SNAPSHOT)
-        .args(["--apply", "--scale", "0.5"])
-        .env("JAVA_HOME", dir.path())
+        .args([
+            "from-sql",
+            "--snapshot",
+            SNAPSHOT,
+            "--rows",
+            "--scale",
+            "0.5",
+        ])
         .output()?;
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let report: Value = serde_json::from_slice(&result.stdout)?;
-    assert_eq!(report["target_plan"]["rows"][0][0], "fixture-plan");
+    let rows = String::from_utf8(result.stdout)?
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(rows.len(), 22);
+    assert!(
+        rows[..2]
+            .iter()
+            .all(|r| r["table"]["name"] == "DEPT" && r["values"].as_array().unwrap().len() == 2)
+    );
+    assert!(
+        rows[2..]
+            .iter()
+            .all(|r| r["table"]["name"] == "ORDERS" && r["values"].as_array().unwrap().len() == 4)
+    );
+    Ok(())
+}
+
+#[test]
+fn sql_file_analysis_uses_the_supplied_schema_and_preserves_input() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let sql = dir.path().join("query.sql");
+    fs::write(&sql, "SELECT ID FROM ORDERS WHERE ID=1")?;
+    let mut cmd = datagen();
+    cmd.args(["from-sql", "--schema", "APP", "--sql-file"])
+        .arg(&sql);
+    let result = cmd.output()?;
+    assert!(result.status.success());
+    let analysis: Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(
+        analysis["tables"][0],
+        serde_json::json!({"schema":"APP","name":"ORDERS"})
+    );
+    assert!(!cmd.arg("-o").arg(&sql).status()?.success());
+    assert_eq!(fs::read_to_string(sql)?, "SELECT ID FROM ORDERS WHERE ID=1");
     Ok(())
 }

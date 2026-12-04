@@ -17,28 +17,6 @@ use std::{
 
 #[derive(Subcommand)]
 pub enum Action {
-    /// 在生产域内通过源 JDBC 连接采集分布并输出复现包
-    Capture {
-        #[arg(skip)]
-        source: crate::jdbc::SourceConnection,
-        #[arg(long)]
-        sql_file: PathBuf,
-        #[arg(long)]
-        layout: PathBuf,
-        /// 包含故障过滤值 a 和 b 的私有 JSON 文件（数字或字符串）
-        #[arg(long)]
-        params: PathBuf,
-        #[arg(long)]
-        incident_plan: Option<PathBuf>,
-        #[arg(long)]
-        runtime: Option<PathBuf>,
-    },
-    #[command(flatten)]
-    Offline(OfflineAction),
-}
-
-#[derive(Subcommand)]
-pub enum OfflineAction {
     /// 生成生产域内执行的分组计数查询，绑定 :a 和 :b
     Profile {
         #[arg(long)]
@@ -144,7 +122,17 @@ fn groups(mut rows: Vec<Group>) -> Result<Vec<Group>> {
 
 impl Layout {
     fn read(path: &Path) -> Result<Self> {
-        let l: Self = read(path)?;
+        let layout: Self = if path.extension().is_some_and(|ext| ext == "toml") {
+            config::Config::read(path)?.layout
+        } else {
+            read(path)?
+        };
+        layout.validate()?;
+        Ok(layout)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let l = self;
         ensure!(
             l.parent.name != l.child.name
                 && l.filter_a != l.filter_b
@@ -161,19 +149,15 @@ impl Layout {
                 == l.indexes.len(),
             "重复索引角色"
         );
-        Ok(l)
+        Ok(())
     }
 
     fn profile(&self, out: &mut dyn Write) -> Result<()> {
         let rank = |col: &str, bind: &str| {
-            format!(
-                include_str!("../../jdbc/src/main/resources/profile-rank.sql"),
-                quote(col),
-                bind
-            )
+            format!(include_str!("repro/profile-rank.sql"), quote(col), bind)
         };
         let query = format!(
-            include_str!("../../jdbc/src/main/resources/profile.sql"),
+            include_str!("repro/profile.sql"),
             rank(&self.filter_a, ":a"),
             rank(&self.filter_b, ":b"),
             self.parent,
@@ -488,57 +472,15 @@ fn pack(
 }
 
 impl Action {
-    pub async fn write(self, file: Option<File>) -> Result<()> {
-        match self {
-            Self::Offline(action) => super::write_buffered(file, move |out| action.run(out)).await,
-            Self::Capture {
-                source,
-                sql_file,
-                layout,
-                params,
-                incident_plan,
-                runtime,
-            } => {
-                let roles = Layout::read(&layout)?;
-                let mut bridge = crate::jdbc::Bridge::new().await?;
-                bridge.source = source;
-                let captured = bridge.capture(&sql_file, &roles, &params).await?;
-                let data = crate::snapshot::read_json(&captured).await?;
-                let case = pack(data, &roles, incident_plan, runtime)?;
-                super::write_buffered(file, move |out| {
-                    Ok(serde_json::to_writer_pretty(out, &case)?)
-                })
-                .await
-            }
-        }
-    }
     pub fn check_output(&self, path: &Path) -> Result<()> {
-        if !path.try_exists()? {
-            return Ok(());
-        }
-        let files: Vec<_> = match self {
-            Self::Capture {
-                sql_file,
-                layout,
-                params,
-                incident_plan,
-                runtime,
-                ..
-            } => [sql_file, layout, params]
-                .into_iter()
-                .chain(incident_plan)
-                .chain(runtime)
-                .collect(),
-            Self::Offline(action) => action.inputs(),
-        };
-        for f in files {
-            ensure!(!same_file::is_same_file(f, path)?, "输出不能覆盖输入")
+        if path.try_exists()? {
+            for input in self.inputs() {
+                ensure!(!same_file::is_same_file(input, path)?, "输出不能覆盖输入");
+            }
         }
         Ok(())
     }
-}
 
-impl OfflineAction {
     fn inputs(&self) -> Vec<&PathBuf> {
         match self {
             Self::Profile { layout } => vec![layout],
@@ -567,7 +509,7 @@ impl OfflineAction {
         }
     }
 
-    fn run(self, out: &mut dyn Write) -> Result<()> {
+    pub(super) fn run(self, out: &mut dyn Write) -> Result<()> {
         match self {
             Self::Profile { layout } => Layout::read(&layout)?.profile(out)?,
             Self::Pack {

@@ -6,7 +6,6 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $binary = (Get-Item -LiteralPath $BinaryPath).FullName
 $snapshot = Join-Path $PSScriptRoot '..\fixtures\orders.snapshot.json'
-$referenceJar = Join-Path $PSScriptRoot '..\..\jdbc\datagen-jdbc.jar'
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('datagen ' + [char]0x6D4B + ' ' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($stage)
@@ -41,11 +40,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Offline snapshot preview failed' }
     $preview = [IO.File]::ReadAllText($report, $utf8) | ConvertFrom-Json
     if ($preview.mode -ne 'preview' -or $preview.planned_rows.Count -ne 2) { throw 'Unexpected preview JSON' }
-    $jar = Join-Path $stage 'JDBC helper.jar'
-    & $binary jdbc-jar -o $jar
-    if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $jar).Hash -ne (Get-FileHash -LiteralPath $referenceJar).Hash) {
-        throw 'The exported JDBC JAR differs from the embedded source'
-    }
     $completionScript = (& $binary completions powershell) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'Could not generate PowerShell completions' }
     . ([scriptblock]::Create($completionScript))
@@ -57,7 +51,7 @@ try {
     Pop-Location
     $env:Path = $oldPath
     [Console]::OutputEncoding = $oldEncoding
-    foreach ($name in 'rows.sql', 'invalid.sql', 'stdout.txt', 'stderr.txt', 'snapshot report.json', 'JDBC helper.jar') {
+    foreach ($name in 'rows.sql', 'invalid.sql', 'stdout.txt', 'stderr.txt', 'snapshot report.json') {
         [IO.File]::Delete((Join-Path $stage $name))
     }
     [IO.Directory]::Delete($stage)

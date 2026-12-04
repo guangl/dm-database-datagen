@@ -1,5 +1,4 @@
 mod cli;
-mod jdbc;
 mod query;
 mod snapshot;
 mod synthesize;

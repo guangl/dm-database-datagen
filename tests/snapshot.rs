@@ -17,14 +17,11 @@ fn preview(path: &Path) -> Result<Output> {
         .args(["from-sql", "--snapshot"])
         .arg(path)
         .args(["--scale", "0.5"])
-        .env("JAVA_HOME", path.join("not-a-jdk"))
-        .env_remove("DM_SOURCE_JDBC_URL")
-        .env_remove("DM_TARGET_JDBC_URL")
         .output()?)
 }
 
 #[test]
-fn reads_a_real_jar_export_offline() -> Result<()> {
+fn reads_the_order_snapshot_offline() -> Result<()> {
     let result = preview(Path::new(EXAMPLE))?;
     assert!(
         result.status.success(),
@@ -57,7 +54,7 @@ fn keeps_the_export_when_the_report_path_matches_it() -> Result<()> {
             .arg(output)
             .output()?;
         assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("报告路径与输入快照相同"));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("输出不能覆盖输入文件"));
         assert_eq!(fs::read(output)?, original);
     }
     Ok(())

@@ -16,6 +16,26 @@ def run(*args):
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
+    subprocess.run([BIN, "init"], cwd=root, check=True)
+    config = root / "datagen.toml"
+    initial = config.read_bytes()
+    assert subprocess.run([BIN, "init"], cwd=root, capture_output=True).returncode
+    assert config.read_bytes() == initial
+    examples = FIXTURE.parents[2] / "examples"
+    for filename in ["snapshot.json", "groups.json"]:
+        (root / filename).write_bytes((examples / filename).read_bytes())
+    subprocess.run([BIN, "capture"], cwd=root, check=True)
+    sample = root / "case.json"
+    expected = run("pack", "--layout", config, "--groups", root / "groups.json", "--snapshot", root / "snapshot.json")
+    assert sample.read_text() == expected
+    for protected in [config, root / "snapshot.json", root / "groups.json"]:
+        assert subprocess.run([BIN, "capture", "-c", config, "-o", protected], capture_output=True).returncode
+    assert "DENSE_RANK" in run("profile", "--layout", config)
+    config.write_text('[source]\npassword = "obsolete-password"')
+    obsolete = subprocess.run([BIN, "capture"], cwd=root, capture_output=True, text=True)
+    assert obsolete.returncode and "配置无效" in obsolete.stderr and "obsolete-password" not in obsolete.stderr
+    assert sample.read_text() == expected
+    config.write_bytes(initial)
     layout = {
         "parent": {"schema": "main", "name": "P"},
         "child": {"schema": "main", "name": "C"},

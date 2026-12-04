@@ -1,20 +1,9 @@
-# 双表复现采集配置。SQL 中的两个过滤值须与 [params] 一致。
-sql = """
-SELECT o.ID, i.ID
-FROM APP.ORDERS o JOIN APP.ITEMS i ON i.ORDER_ID = o.ID
-WHERE o.TENANT = 42 AND o.STATUS = '已付'
-"""
+# 输入文件与输出文件的相对路径以本配置所在目录为准。
+snapshot = "snapshot.json"
+groups = "groups.json"
 output = "case.json"
-
-[source]
-url = "jdbc:dm://source-host:5236"
-user = "source_user"
-# 可在本机填写密码，或设置 DM_SOURCE_JDBC_PASSWORD。
-# password = "..."
-
-[params]
-a = 42
-b = "已付"
+# incident_plan = "incident-plan.json"
+# runtime = "metrics.json"
 
 [layout]
 parent = { schema = "APP", name = "ORDERS" }
@@ -24,4 +13,4 @@ child_id = "ID"
 foreign_key = "ORDER_ID"
 filter_a = "TENANT"
 filter_b = "STATUS"
-indexes = ["IX_TENANT_STATUS", "IX_ORDER_ID"]
+indexes = []

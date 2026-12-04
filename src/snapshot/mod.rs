@@ -45,7 +45,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub async fn read(path: &Path) -> Result<Self> {
-        let snapshot: Self = read_json(path).await.context("读取 JDBC 导出的快照失败")?;
+        let snapshot: Self = read_json(path).await.context("读取输入快照失败")?;
         ensure!(
             snapshot.format_version == FORMAT_VERSION,
             "不支持快照版本 {}，需要版本 {FORMAT_VERSION}",

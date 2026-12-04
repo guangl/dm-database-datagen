@@ -3,8 +3,6 @@ mod generate;
 mod plugin;
 mod repro;
 
-use crate::jdbc;
-
 use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -37,9 +35,9 @@ struct Cli {
 enum Command {
     /// 在当前目录生成 datagen.toml 配置样例
     Init,
-    /// 读取 datagen.toml 采集双表复现包
+    /// 按 datagen.toml 将输入文件打包为双表复现包
     Capture {
-        /// 采集配置路径，默认读取当前目录的 datagen.toml
+        /// 文件配置路径，默认读取当前目录的 datagen.toml
         #[arg(short, long)]
         config: Option<PathBuf>,
         /// 输出复现包路径
@@ -53,12 +51,7 @@ enum Command {
         #[arg(short, long, global = true)]
         output: Option<PathBuf>,
     },
-    /// 导出可独立运行的达梦 JDBC JAR
-    JdbcJar {
-        #[arg(short, long, value_name = "FILE")]
-        output: PathBuf,
-    },
-    /// 从源库采集查询涉及的定义、统计和执行计划，可写入独立测试库
+    /// 从 SQL 文件分析查询，或从快照文件预览行数和生成测试行
     FromSql {
         #[command(flatten)]
         options: from_sql::Options,
@@ -111,17 +104,15 @@ async fn write_command(command: Command, file: Option<fs::File>) -> Result<()> {
                 .context("无法新建 datagen.toml")?;
             Ok(())
         }
-        Command::Capture { .. } => unreachable!("capture shortcut expanded in run"),
-        Command::Repro { action, .. } => action.write(file).await,
-        Command::JdbcJar { .. } => write_buffered(file, |out| Ok(out.write_all(jdbc::JAR)?)).await,
-        Command::FromSql { options, .. } => {
-            let report = from_sql::run(options).await?;
-            write_buffered(file, move |out| {
-                serde_json::to_writer_pretty(&mut *out, &report).map_err(io::Error::from)?;
-                Ok(writeln!(out)?)
-            })
+        Command::Capture { config, output } => {
+            repro::config::run(
+                config.as_deref().unwrap_or(Path::new("datagen.toml")),
+                output,
+            )
             .await
         }
+        Command::Repro { action, .. } => write_buffered(file, move |out| action.run(out)).await,
+        Command::FromSql { options, .. } => from_sql::run(options, file).await,
         Command::Generate { table, rows, .. } => {
             let mut out: Box<dyn AsyncWrite + Unpin> = match file {
                 Some(file) => Box::new(tokio::fs::File::from_std(file)),
@@ -143,52 +134,31 @@ async fn write_command(command: Command, file: Option<fs::File>) -> Result<()> {
 }
 
 async fn run(command: Command) -> Result<()> {
-    let _inputs;
-    let command = match command {
-        Command::Capture { config, output } => {
-            let default = Path::new("datagen.toml");
-            let (action, output) = if config.is_some() || default.try_exists()? {
-                let prepared =
-                    repro::config::prepare(config.as_deref().unwrap_or(default), output)?;
-                _inputs = prepared.directory;
-                (prepared.action, prepared.output)
-            } else {
-                (
-                    repro::Action::Capture {
-                        source: Default::default(),
-                        sql_file: "query.sql".into(),
-                        layout: "private-layout.json".into(),
-                        params: "params.json".into(),
-                        incident_plan: None,
-                        runtime: None,
-                    },
-                    output.unwrap_or_else(|| "case.json".into()),
-                )
-            };
-            Command::Repro {
-                action,
-                output: Some(output),
-            }
-        }
-        command => command,
-    };
     let path = match &command {
-        Command::JdbcJar { output } => Some(output.clone()),
         Command::Repro { output, .. }
         | Command::FromSql { output, .. }
         | Command::Generate { output, .. } => output.clone(),
         _ => None,
     };
+    if let Some(path) = &path {
+        if let Command::FromSql { options, .. } = &command {
+            options.check_output(path)?;
+        }
+        if let Command::Repro { action, .. } = &command {
+            action.check_output(path)?;
+        }
+    }
+    write_to(path.as_deref(), |file| write_command(command, file)).await
+}
+
+async fn write_to<F: Future<Output = Result<()>>>(
+    path: Option<&Path>,
+    write: impl FnOnce(Option<fs::File>) -> F,
+) -> Result<()> {
     let Some(path) = path else {
-        return write_command(command, None).await;
+        return write(None).await;
     };
-    if let Command::FromSql { options, .. } = &command {
-        options.check_output(&path)?;
-    }
-    if let Command::Repro { action, .. } = &command {
-        action.check_output(&path)?;
-    }
-    match fs::symlink_metadata(&path) {
+    match fs::symlink_metadata(path) {
         Ok(metadata) => ensure!(
             metadata.is_file(),
             "输出路径须为普通文件：{}",
@@ -206,9 +176,9 @@ async fn run(command: Command) -> Result<()> {
     let (file, staged) = NamedTempFile::new_in(parent)
         .with_context(|| format!("无法在 {} 中创建输出文件", parent.display()))?
         .into_parts();
-    write_command(command, Some(file)).await?;
+    write(Some(file)).await?;
     staged
-        .persist(&path)
+        .persist(path)
         .with_context(|| format!("保存输出文件 {} 失败", path.display()))?;
     Ok(())
 }
