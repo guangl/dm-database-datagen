@@ -71,12 +71,18 @@ datagen generate --rows 2 -o "sample data.sql"</code></pre>
       </section>
       <section id="usage">
         <h2>查询与输出</h2>
-        <p>设置 <code>DM_SOURCE_JDBC_URL</code>、<code>DM_SOURCE_JDBC_USER</code> 和 <code>DM_SOURCE_JDBC_PASSWORD</code> 后，可从源库导出 SQL 涉及的定义、统计和执行计划。</p>
-        <pre><code>datagen jdbc-jar -o datagen-jdbc.jar
+        <p>准备 Java 8+，设置源库的 <code>DM_SOURCE_JDBC_URL</code>、<code>DM_SOURCE_JDBC_USER</code> 和 <code>DM_SOURCE_JDBC_PASSWORD</code> 后，传入带具体值的 SELECT 文件预览预计行数。</p>
+        <pre><code>datagen from-sql --sql-file query.sql</code></pre>
+        <p>确认预览后，在能连接两端的机器上设置测试库的 <code>DM_TARGET_JDBC_URL</code>、<code>DM_TARGET_JDBC_USER</code> 和 <code>DM_TARGET_JDBC_PASSWORD</code>，执行写入。</p>
+        <pre><code>datagen from-sql --sql-file query.sql --apply</code></pre>
+        <p>报告和原始快照可能含业务原值。生产数据须留在域内时，请使用<a href="#repro">双表查询复现流程</a>。</p>
+        <details><summary>源库和测试库位于不同机器时，使用快照</summary>
+          <pre><code>datagen jdbc-jar -o datagen-jdbc.jar
 java -jar datagen-jdbc.jar export --sql-file query.sql --out snapshot.json
 datagen from-sql --snapshot snapshot.json -o preview.json</code></pre>
-        <p>原始快照含 SQL、DDL 和统计端点，可能包含业务原值。生产数据须留在域内时，请使用<a href="#repro">双表查询复现流程</a>。在允许使用原始快照的测试环境设置对应的 <code>DM_TARGET_JDBC_URL</code>、<code>DM_TARGET_JDBC_USER</code> 和 <code>DM_TARGET_JDBC_PASSWORD</code> 后，可用快照生成数据。两库均可访问时也可直接传入 SQL 文件，由 Rust 自动调用 JAR。</p>
-        <pre><code>datagen from-sql --snapshot snapshot.json --scale 0.1 --apply -o result.json</code></pre>
+          <p>在允许访问原始快照的测试环境配置目标连接后执行：</p>
+          <pre><code>datagen from-sql --snapshot snapshot.json --scale 0.1 --apply -o result.json</code></pre>
+        </details>
         <p>离线生成两列测试记录时，可以直接将 SQL 写入文件。</p>
         <pre><code>datagen generate --table app.demo --rows 2 &gt; sample.sql</code></pre>
       </section>
@@ -89,10 +95,8 @@ datagen from-sql --snapshot snapshot.json -o preview.json</code></pre>
         <h2>双表查询复现</h2>
         <p>当查询在父表上有两个等值过滤条件，并通过单列主外键连接明细表时，可以在测试库重建两个条件的组合分布，以及每组父记录关联的明细行数。两侧各准备一份布局文件，按同一顺序列出对应索引。<a href="https://github.com/guangl/dm-database-datagen#生产数据留在域内的双表查询复现">布局 JSON 示例与完整步骤</a></p>
         <h3>生产域内采集和打包</h3>
-        <pre><code>java -jar datagen-jdbc.jar export --sql-file query.sql --repro-layout private-layout.json --out private-snapshot.json
-datagen repro profile --layout private-layout.json -o profile.sql</code></pre>
-        <p>在源端执行 <code>profile.sql</code>，将故障查询的两个过滤值绑定到 <code>:a</code> 和 <code>:b</code>，把结果保存为 JSON 对象数组 <code>groups.json</code>，再打包。</p>
-        <pre><code>datagen repro pack --layout private-layout.json --snapshot private-snapshot.json --groups groups.json -o case.json</code></pre>
+        <p>设置源端连接，将故障查询的两个过滤值写入私有文件 <code>params.json</code>，例如 <code>{"a":42,"b":"已付"}</code>，对应布局中的 <code>filter_a</code> 和 <code>filter_b</code>。<code>query.sql</code> 中填入相同的具体值。</p>
+        <pre><code>datagen repro capture --sql-file query.sql --layout private-layout.json --params params.json -o case.json</code></pre>
         <p>原始快照、SQL 和生产布局留在域内。复现包仍保留精确的小分组计数和热点频次，审查通过后再将 <code>case.json</code> 交给测试侧。</p>
         <h3>测试侧装载和比较</h3>
         <p>在专用测试库准备空表和索引，确保布局中的键和类别列能容纳合成整数。生成并依次执行以下两个 SQL 文件，执行分布查询时将两项参数都绑定为 <code>1</code>。</p>

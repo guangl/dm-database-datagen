@@ -6,6 +6,22 @@
 
 [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [社区行为准则](CODE_OF_CONDUCT.md) · [JDBC 第三方声明](jdbc/THIRD-PARTY.txt)
 
+## 从一条 SQL 开始造数
+
+安装 `datagen` 并准备 Java 8+，将带具体过滤值的 SELECT 保存为 `query.sql`。先设置源库的 `DM_SOURCE_JDBC_URL`（如 `jdbc:dm://source-host:5236`）、`DM_SOURCE_JDBC_USER`、`DM_SOURCE_JDBC_PASSWORD`，预览每张表预计生成的行数：
+
+```sh
+datagen from-sql --sql-file query.sql
+```
+
+确认预览后，在能访问两端的机器上再设置独立测试库的 `DM_TARGET_JDBC_URL`、`DM_TARGET_JDBC_USER` 和 `DM_TARGET_JDBC_PASSWORD`，执行写入。已有目标表须为空，默认每表最多生成 10,000 行。
+
+```sh
+datagen from-sql --sql-file query.sql --apply
+```
+
+预览和写入报告可能含业务原值。生产数据须留在域内时，符合条件的双表查询可使用下文的 [repro capture 流程](#生产数据留在域内的双表查询复现)。
+
 ## 从当前源码开始
 
 在仓库根目录用 Rust 构建和安装。查询采集与测试库写入通过 Java 8+ 和内嵌 JDBC JAR 完成。
@@ -181,7 +197,13 @@ GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 
 }
 ```
 
-1. 生产和测试侧分别给 JDBC export 指定本侧布局，仅查询父表关联键、明细外键和两个过滤列的列统计。明细主键用于生成测试行。执行以下命令生成分布查询，再用故障参数绑定 `:a` 和 `:b`，将结果保存为 JSON 对象数组，例如 `[{"a":1,"b":1,"fanout":5,"parents":20}]`。这行表示两个条件都命中的父记录有 20 条，每条关联 5 条明细。类别 0 表示 NULL，1 表示命中，其余编号按各列非命中值的顺序分配。查询需要聚合明细和排序，可在同一时点的生产域内副本采集。出现负计数表示存在孤立或空外键，打包会失败。
+1. 在生产域内设置源库连接，将本次查询的两个等值过滤值写入私有文件 `params.json`，例如 `{"a":42,"b":"已付"}`。字段分别对应布局中的 `filter_a` 和 `filter_b`，支持 JSON 数字和字符串。用于获取计划的 `query.sql` 须已填入相同的具体值。运行以下命令，工具会用同一源库连接采集快照并绑定参数查询分布，最后生成复现包。分布查询涉及聚合和排序，需要固定数据时可在同一时点的域内副本上运行。
+
+   ```sh
+   datagen repro capture --sql-file query.sql --layout private-layout.json --params params.json -o case.json
+   ```
+
+   已有原始采集材料时，也可沿用分步流程。生产和测试侧分别给 JDBC export 指定本侧布局，仅查询父表关联键、明细外键和两个过滤列的列统计。明细主键用于生成测试行。执行以下命令生成分布查询，再用故障参数绑定 `:a` 和 `:b`，将结果保存为 JSON 对象数组，例如 `[{"a":1,"b":1,"fanout":5,"parents":20}]`。这行表示两个条件都命中的父记录有 20 条，每条关联 5 条明细。类别 0 表示 NULL，1 表示命中，其余编号按各列非命中值的顺序分配。查询需要聚合明细和排序，可在同一时点的生产域内副本采集。出现负计数表示存在孤立或空外键，打包会失败。
 
    ```sh
    java -jar datagen-jdbc.jar export --sql-file query.sql --repro-layout private-layout.json --out private-snapshot.json
@@ -189,7 +211,7 @@ GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 
    datagen repro pack --layout private-layout.json --snapshot private-snapshot.json --groups groups.json -o case.json
    ```
 
-2. 有历史执行计划时给 pack 加 `--incident-plan plan.json`，格式与快照的 `source_plan` 相同。默认使用采集时的 EXPLAIN。可选的 `--runtime metrics.json` 接受按该执行计划节点顺序排列的对象数组，每个对象支持 `actual_rows`、`elapsed_us`、`spill_bytes`，未知值留空。历史计划与采集时统计可能来自不同时间，应在事故记录中注明。仅将经过出域审查的 case.json 交给测试侧；复现包保留精确计数，包括小分组和热点频次。SQL、DDL、端点、参数、连接信息、计划谓词和对象原名留在域内。未知算子会终止打包。
+2. 有历史执行计划时给 `capture` 或 `pack` 加 `--incident-plan plan.json`，格式与快照的 `source_plan` 相同。默认使用采集时的 EXPLAIN。可选的 `--runtime metrics.json` 接受按该执行计划节点顺序排列的对象数组，每个对象支持 `actual_rows`、`elapsed_us`、`spill_bytes`，未知值留空。历史计划与采集时统计可能来自不同时间，应在事故记录中注明。仅将经过出域审查的 case.json 交给测试侧；复现包保留精确计数，包括小分组和热点频次。SQL、DDL、端点、参数、连接信息、计划谓词和对象原名留在域内。未知算子会终止打包。
 
 3. 测试侧按经审查的结构建立空表和索引，核对 DM 构建、会话参数、数据类型及分区。脚本仅写布局中的五个列角色，键从 1 开始，类别写入合成整数或 NULL。目标列应能容纳这些数值，其他必填列需要默认值。当前按数值顺序验证编码，仅适合相应的数值型测试列。执行时在专用空库启用遇错即停；DM 收集统计可提交事务，失败重试前需重新准备空表。
 

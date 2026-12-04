@@ -1,0 +1,7 @@
+SELECT a,b,fanout,COUNT(*) AS parents FROM (
+  SELECT {0} AS a, {1} AS b, COALESCE(c.n,0) AS fanout
+  FROM {2} p LEFT JOIN (SELECT {3} AS k,COUNT(*) AS n FROM {4} GROUP BY {3}) c ON c.k=p.{5}
+) g GROUP BY a,b,fanout
+UNION ALL SELECT 0,0,0,-1 FROM DUAL WHERE EXISTS (
+  SELECT 1 FROM {4} d WHERE NOT EXISTS (SELECT 1 FROM {2} p WHERE p.{5}=d.{3})
+) ORDER BY 1,2,3

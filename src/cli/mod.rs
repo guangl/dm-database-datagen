@@ -93,7 +93,7 @@ async fn write_buffered(
 
 async fn write_command(command: Command, file: Option<fs::File>) -> Result<()> {
     match command {
-        Command::Repro { action, .. } => write_buffered(file, move |out| action.run(out)).await,
+        Command::Repro { action, .. } => action.write(file).await,
         Command::JdbcJar { .. } => write_buffered(file, |out| Ok(out.write_all(jdbc::JAR)?)).await,
         Command::FromSql { options, .. } => {
             let report = from_sql::run(options).await?;

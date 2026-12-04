@@ -13,7 +13,7 @@ import java.util.Map;
 final class ReproLayout {
   private ReproLayout() {}
 
-  private static String field(JsonNode node, String name) {
+  static String field(JsonNode node, String name) {
     JsonNode value = node.path(name);
     if (!value.isTextual() || value.textValue().isEmpty())
       throw new IllegalArgumentException("Invalid repro layout field: " + name);

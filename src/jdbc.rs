@@ -62,7 +62,7 @@ impl Bridge {
             command.arg(flag).arg(path);
         }
         // Each process receives the credentials for its own connection only.
-        let unused = if action == "export" {
+        let unused = if action != "apply" {
             "DM_TARGET_JDBC_"
         } else {
             "DM_SOURCE_JDBC_"
@@ -105,6 +105,28 @@ impl Bridge {
         self.invoke("export", &[("--sql-file", &input), ("--out", &snapshot)])
             .await?;
         Snapshot::read(&snapshot).await
+    }
+
+    pub async fn capture(
+        &self,
+        sql: &Path,
+        layout: &impl Serialize,
+        params: &Path,
+    ) -> Result<PathBuf> {
+        let layout_path = self.work.path().join("layout.json");
+        tokio::fs::write(&layout_path, serde_json::to_vec(layout)?).await?;
+        let output = self.work.path().join("capture.json");
+        self.invoke(
+            "capture",
+            &[
+                ("--sql-file", sql),
+                ("--repro-layout", &layout_path),
+                ("--params", params),
+                ("--out", &output),
+            ],
+        )
+        .await?;
+        Ok(output)
     }
 
     pub async fn apply(

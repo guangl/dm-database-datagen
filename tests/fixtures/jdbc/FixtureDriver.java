@@ -62,6 +62,14 @@ public final class FixtureDriver implements Driver {
   private String[][] data(String sql, Map<Integer,String> params, boolean target) {
     if (sql.startsWith("SELECT SF_GET_SCHEMA")) return scalar(target ? "USER1" : "APP");
     if (sql.contains("PERMANENT_MAGIC")) return scalar(target ? "2/2" : "1/1");
+    if (sql.startsWith("SELECT a,b,fanout")) {
+      if (target || params.size() != 4 || !"42.1234567890123456789".equals(params.get(1))
+          || !params.get(1).equals(params.get(2)) || !"客户'A".equals(params.get(3))
+          || !params.get(3).equals(params.get(4))) throw new AssertionError("unexpected profile bindings");
+      return new String[][]{{"1","1","2","3"}};
+    }
+    if (sql.startsWith("EXPLAIN FOR") && mode.equals("capture"))
+      return new String[][]{{"1","CSCN2","T",null,null,"10"}};
     if (sql.startsWith("EXPLAIN FOR")) return scalar("SCAN");
     if (sql.contains("TABLE_STATS_SHOW")) return new String[][]{{"10","1"}};
     if (sql.startsWith("SELECT DBMS_METADATA.GET_DDL")) {
@@ -98,6 +106,7 @@ public final class FixtureDriver implements Driver {
       String sql = prepared;
       public Object invoke(String method, Object[] args) throws SQLException {
         switch (method) {
+          case "setBigDecimal": params.put((int)args[0], ((java.math.BigDecimal)args[1]).toPlainString()); return null;
           case "setString": params.put((int)args[0], (String)args[1]); return null;
           case "setNull": params.put((int)args[0], null); return null;
           case "execute":
@@ -130,6 +139,8 @@ public final class FixtureDriver implements Driver {
           case "getResultSet":
             if (resultNumber == 1) return rows(new String[][]{
                 {null,null,null,"FREQUENCY","1","1"}, {null,null,null,"FREQUENCY","10","1"}});
+            if (mode.equals("capture") && sql.startsWith("EXPLAIN FOR"))
+              return rows(data(sql, params, target), "LEVEL_ID","OPERATION","TAB_NAME","IDX_NAME","SCAN_TYPE","ROW_NUMS");
             return rows(data(sql, params, target));
           case "getMoreResults": return ++resultNumber == 1 && sql.contains("COLUMN_STATS_SHOW");
           case "getUpdateCount": return -1;
@@ -149,7 +160,7 @@ public final class FixtureDriver implements Driver {
     });
   }
 
-  private static ResultSet rows(String[][] data) {
+  private static ResultSet rows(String[][] data, String... labels) {
     int[] index = {-1};
     return proxy(ResultSet.class, (method, args) -> {
       switch (method) {
@@ -157,7 +168,7 @@ public final class FixtureDriver implements Driver {
         case "getString": return data[index[0]][(int)args[0]-1];
         case "getMetaData": return proxy(ResultSetMetaData.class, (m,a) -> {
           if (m.equals("getColumnCount")) return data.length == 0 ? 1 : data[0].length;
-          if (m.equals("getColumnLabel")) return "C" + a[0];
+          if (m.equals("getColumnLabel")) return labels.length == 0 ? "C" + a[0] : labels[(int)a[0]-1];
           throw new AssertionError(m);
         });
         case "close": return null;

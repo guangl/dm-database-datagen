@@ -2,6 +2,7 @@ package datagen;
 
 import datagen.io.Json;
 import datagen.snapshot.Apply;
+import datagen.snapshot.Capture;
 import datagen.snapshot.Export;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.ByteArrayOutputStream;
@@ -27,6 +28,7 @@ import java.util.Properties;
 public final class Main {
   private static final String USAGE =
       "java -jar datagen-jdbc.jar export (--sql-file FILE|- | --sql SQL) [--repro-layout FILE] [--out FILE|-]\n"
+          + "java -jar datagen-jdbc.jar capture --sql-file FILE --repro-layout FILE --params FILE [--out FILE|-] (private intermediate data)\n"
           + "java -jar datagen-jdbc.jar apply --manifest FILE --rows FILE [--out FILE|-]\n"
           + "Connections: DM_SOURCE_JDBC_URL, DM_SOURCE_JDBC_USER, DM_SOURCE_JDBC_PASSWORD\n"
           + "             DM_TARGET_JDBC_URL, DM_TARGET_JDBC_USER, DM_TARGET_JDBC_PASSWORD";
@@ -69,10 +71,12 @@ public final class Main {
       return;
     }
     boolean export = "export".equals(args[0]);
-    if (!export && !"apply".equals(args[0])) throw new IllegalArgumentException(USAGE);
+    boolean capture = "capture".equals(args[0]);
+    if (!export && !capture && !"apply".equals(args[0])) throw new IllegalArgumentException(USAGE);
     String[] names =
         export
             ? new String[] {"--out", "--sql", "--sql-file", "--repro-layout"}
+            : capture ? new String[] {"--out", "--sql-file", "--repro-layout", "--params"}
             : new String[] {"--out", "--manifest", "--rows"};
     Map<String, String> options = new HashMap<>();
     for (int i = 1; i < args.length; i += 2) {
@@ -86,7 +90,11 @@ public final class Main {
     String sql = null;
     JsonNode manifest = null;
     Path rows = null;
-    if (export) {
+    if (capture) {
+      if (!options.keySet().containsAll(Arrays.asList("--sql-file", "--repro-layout", "--params")))
+        throw new IllegalArgumentException(USAGE);
+      sql = readSql(options.get("--sql-file"));
+    } else if (export) {
       if (options.containsKey("--sql") == options.containsKey("--sql-file")) {
         throw new IllegalArgumentException("export requires one of --sql-file and --sql");
       }
@@ -104,7 +112,7 @@ public final class Main {
     }
     String output = options.getOrDefault("--out", "-");
     Path file = "-".equals(output) ? null : Paths.get(output).toAbsolutePath().normalize();
-    for (String input : Arrays.asList("--sql-file", "--manifest", "--rows", "--repro-layout")) {
+    for (String input : Arrays.asList("--sql-file", "--manifest", "--rows", "--repro-layout", "--params")) {
       if (file != null && options.containsKey(input) && !"-".equals(options.get(input))) {
         Path other = Paths.get(options.get(input)).toAbsolutePath().normalize();
         if (file.equals(other) || (Files.exists(file) && Files.isSameFile(file, other))) {
@@ -115,8 +123,9 @@ public final class Main {
     Path temp = file == null ? null : Files.createTempFile(file.getParent(), ".datagen-", ".tmp");
     try {
       Object result;
-      try (Connection c = connect(export ? "SOURCE" : "TARGET")) {
-        result = export ? Export.capture(c, sql, options.get("--repro-layout")) : Apply.run(c, manifest, rows);
+      try (Connection c = connect(export || capture ? "SOURCE" : "TARGET")) {
+        if (capture) result = Capture.run(c, sql, options.get("--repro-layout"), options.get("--params"));
+        else result = export ? Export.capture(c, sql, options.get("--repro-layout")) : Apply.run(c, manifest, rows);
       }
       if (temp == null) {
         Json.MAPPER.writerWithDefaultPrettyPrinter().writeValue(System.out, result);

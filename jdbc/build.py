@@ -49,6 +49,8 @@ def pack(output, classes, jars):
         "META-INF/LICENSE": (ROOT.parent / "LICENSE").read_text(encoding="utf-8").encode(),
         "META-INF/THIRD-PARTY.txt": (ROOT / "THIRD-PARTY.txt").read_text(encoding="utf-8").encode(),
     }
+    for resource in (ROOT / "src/main/resources").glob("*.sql"):
+        entries[resource.name] = resource.read_bytes()
     services = {}
     for jar in jars:
         with zipfile.ZipFile(jar) as archive:

@@ -15,6 +15,26 @@ use std::{
 
 #[derive(Subcommand)]
 pub enum Action {
+    /// 在生产域内通过源 JDBC 连接采集分布并输出复现包
+    Capture {
+        #[arg(long)]
+        sql_file: PathBuf,
+        #[arg(long)]
+        layout: PathBuf,
+        /// 包含故障过滤值 a 和 b 的私有 JSON 文件（数字或字符串）
+        #[arg(long)]
+        params: PathBuf,
+        #[arg(long)]
+        incident_plan: Option<PathBuf>,
+        #[arg(long)]
+        runtime: Option<PathBuf>,
+    },
+    #[command(flatten)]
+    Offline(OfflineAction),
+}
+
+#[derive(Subcommand)]
+pub enum OfflineAction {
     /// 生成生产域内执行的分组计数查询，绑定 :a 和 :b
     Profile {
         #[arg(long)]
@@ -64,7 +84,7 @@ fn read<T: DeserializeOwned>(p: &Path) -> Result<T> {
         .with_context(|| format!("读取 {} 失败", p.display()))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Layout {
     parent: TableName,
@@ -141,29 +161,22 @@ impl Layout {
 
     fn profile(&self, out: &mut dyn Write) -> Result<()> {
         let rank = |col: &str, bind: &str| {
-            let column = format!("p.{}", quote(col));
-            let flag = format!(
-                "CASE WHEN {column} IS NULL THEN 0 WHEN {column} = :{bind} THEN 1 ELSE 2 END"
-            );
             format!(
-                "CASE ({flag}) WHEN 0 THEN 0 WHEN 1 THEN 1 ELSE 1+DENSE_RANK() OVER(PARTITION BY ({flag}) ORDER BY {column}) END"
+                include_str!("../../jdbc/src/main/resources/profile-rank.sql"),
+                quote(col),
+                bind
             )
         };
-        writeln!(
-            out,
-            "SELECT a,b,fanout,COUNT(*) AS parents FROM (SELECT {} AS a, {} AS b, COALESCE(c.n,0) AS fanout FROM {} p LEFT JOIN (SELECT {} AS k,COUNT(*) AS n FROM {} GROUP BY {}) c ON c.k=p.{}) g GROUP BY a,b,fanout UNION ALL SELECT 0,0,0,-1 FROM DUAL WHERE EXISTS (SELECT 1 FROM {} d WHERE NOT EXISTS (SELECT 1 FROM {} p WHERE p.{}=d.{})) ORDER BY 1,2,3;",
-            rank(&self.filter_a, "a"),
-            rank(&self.filter_b, "b"),
+        let query = format!(
+            include_str!("../../jdbc/src/main/resources/profile.sql"),
+            rank(&self.filter_a, ":a"),
+            rank(&self.filter_b, ":b"),
             self.parent,
             quote(&self.foreign_key),
             self.child,
-            quote(&self.foreign_key),
-            quote(&self.parent_id),
-            self.child,
-            self.parent,
-            quote(&self.parent_id),
-            quote(&self.foreign_key)
-        )?;
+            quote(&self.parent_id)
+        );
+        writeln!(out, "{};", query.trim_end())?;
         Ok(())
     }
     fn stat_columns(&self) -> [(&TableName, Vec<&String>); 2] {
@@ -444,12 +457,82 @@ fn stats(s: &Snapshot, l: &Layout) -> Result<Vec<TableStats>> {
         .collect()
 }
 
+#[derive(Deserialize)]
+struct CaptureData {
+    snapshot: Snapshot,
+    groups: Vec<Group>,
+}
+
+fn pack(
+    data: CaptureData,
+    layout: &Layout,
+    incident_plan: Option<PathBuf>,
+    metrics: Option<PathBuf>,
+) -> Result<Case> {
+    let historical = incident_plan.is_some();
+    let plan = incident_plan.map(|p| read(&p)).transpose()?;
+    let plan = nodes(plan.as_ref().unwrap_or(&data.snapshot.source_plan), layout)?;
+    Ok(Case {
+        runtime: runtime(metrics, plan.len())?,
+        version: 2,
+        incident_plan: historical,
+        groups: groups(data.groups)?,
+        stats: stats(&data.snapshot, layout)?,
+        plan,
+    })
+}
+
 impl Action {
+    pub async fn write(self, file: Option<File>) -> Result<()> {
+        match self {
+            Self::Offline(action) => super::write_buffered(file, move |out| action.run(out)).await,
+            Self::Capture {
+                sql_file,
+                layout,
+                params,
+                incident_plan,
+                runtime,
+            } => {
+                let roles = Layout::read(&layout)?;
+                let bridge = crate::jdbc::Bridge::new().await?;
+                let captured = bridge.capture(&sql_file, &roles, &params).await?;
+                let data = crate::snapshot::read_json(&captured).await?;
+                let case = pack(data, &roles, incident_plan, runtime)?;
+                super::write_buffered(file, move |out| {
+                    Ok(serde_json::to_writer_pretty(out, &case)?)
+                })
+                .await
+            }
+        }
+    }
     pub fn check_output(&self, path: &Path) -> Result<()> {
         if !path.try_exists()? {
             return Ok(());
         }
-        let files = match self {
+        let files: Vec<_> = match self {
+            Self::Capture {
+                sql_file,
+                layout,
+                params,
+                incident_plan,
+                runtime,
+            } => [sql_file, layout, params]
+                .into_iter()
+                .chain(incident_plan)
+                .chain(runtime)
+                .collect(),
+            Self::Offline(action) => action.inputs(),
+        };
+        for f in files {
+            ensure!(!same_file::is_same_file(f, path)?, "输出不能覆盖输入")
+        }
+        Ok(())
+    }
+}
+
+impl OfflineAction {
+    fn inputs(&self) -> Vec<&PathBuf> {
+        match self {
             Self::Profile { layout } => vec![layout],
             Self::Pack {
                 snapshot,
@@ -473,14 +556,10 @@ impl Action {
                 .into_iter()
                 .chain(runtime.iter())
                 .collect(),
-        };
-        for f in files {
-            ensure!(!same_file::is_same_file(f, path)?, "输出不能覆盖输入")
         }
-        Ok(())
     }
 
-    pub fn run(self, out: &mut dyn Write) -> Result<()> {
+    fn run(self, out: &mut dyn Write) -> Result<()> {
         match self {
             Self::Profile { layout } => Layout::read(&layout)?.profile(out)?,
             Self::Pack {
@@ -490,19 +569,11 @@ impl Action {
                 incident_plan,
                 runtime: metrics,
             } => {
-                let s: Snapshot = read(&snapshot)?;
-                let l = Layout::read(&layout)?;
-                let historical = incident_plan.is_some();
-                let plan = incident_plan.map(|p| read(&p)).transpose()?;
-                let plan = nodes(plan.as_ref().unwrap_or(&s.source_plan), &l)?;
-                let case = Case {
-                    runtime: runtime(metrics, plan.len())?,
-                    version: 2,
-                    incident_plan: historical,
-                    groups: groups(read(&input)?)?,
-                    stats: stats(&s, &l)?,
-                    plan,
+                let data = CaptureData {
+                    snapshot: read(&snapshot)?,
+                    groups: read(&input)?,
                 };
+                let case = pack(data, &Layout::read(&layout)?, incident_plan, metrics)?;
                 serde_json::to_writer_pretty(out, &case)?;
             }
             Self::Sql {

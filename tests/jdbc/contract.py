@@ -54,6 +54,26 @@ with tempfile.TemporaryDirectory() as work:
     source = json.loads(snapshot.read_text())
     assert [c["name"] for c in source["tables"][0]["columns"]] == ["ID","K","V"]
     assert source["tables"][0]["columns"][0]["histogram"][1]["value"] == "10"
+    layout_data = json.loads(layout.read_text())
+    layout_data.update(child_id="K", indexes=["IX"])
+    layout.write_text(json.dumps(layout_data))
+    sqlfile.write_text("SELECT * FROM APP.T t JOIN APP.P p ON t.ID=p.ID WHERE t.K=42.1234567890123456789 AND t.V='客户''A'")
+    params = root / "params.json"
+    params.write_text("""{"a":42.1234567890123456789,"b":"客户'A"}""")
+    case = root / "case.json"
+    repro = [str(binary), "repro"]
+    capture = repro + ["capture", "--layout", str(layout), "--sql-file", str(sqlfile), "--params", str(params)]
+    execute(capture + ["-o", str(case)], FIXTURE_MODE="capture")
+    execute(jdbc + ["export", "--sql-file", str(sqlfile), "--repro-layout", str(layout), "--out", str(snapshot)],
+            FIXTURE_MODE="capture")
+    groups = root / "groups.json"
+    groups.write_text('[{"a":1,"b":1,"fanout":2,"parents":3}]')
+    expected = execute(repro + ["pack", "--layout", str(layout), "--groups", str(groups), "--snapshot", str(snapshot)])
+    assert case.read_bytes() == expected and json.loads(expected)["groups"] == json.loads(groups.read_text())
+    execute(capture + ["-o", str(params)], failure="覆盖输入")
+    params.write_text('{"a":null,"b":1}')
+    execute(capture + ["-o", str(case)], failure="参数 a")
+    assert case.read_bytes() == expected
     for mode, detail in [("ddl","创建目标对象失败"),("batch","本次数据写入已回滚"),("rollback","回滚时出错"),
                          ("cleanup","恢复目标会话设置失败"),("commit","提交测试数据失败"),("stats","测试数据已提交")]:
         execute(cli + ["--sql","SELECT * FROM T","--apply"], failure=detail, FIXTURE_MODE=mode)
