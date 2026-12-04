@@ -1,5 +1,7 @@
 package datagen;
 
+import datagen.io.Json;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -122,7 +124,7 @@ public final class JdbcLive {
     byte[] output = Files.readAllBytes(json);
     check(
         console.isEmpty() && output.length > 0 && output[0] == '{', "expected BOM-free JSON file");
-    JsonNode report = Main.JSON.readTree(output);
+    JsonNode report = Json.MAPPER.readTree(output);
     check(
         report.path("mode").asText().equals("preview")
             && report.path("generation_error").isNull()
@@ -166,7 +168,7 @@ public final class JdbcLive {
         queryFile.toString(),
         "--out",
         snapshot);
-    JsonNode exported = Main.JSON.readTree(new File(snapshot));
+    JsonNode exported = Json.MAPPER.readTree(new File(snapshot));
     for (JsonNode table : exported.path("tables")) {
       if (table.path("name").path("name").asText().equals("P")) {
         JsonNode id = table.path("columns").get(0);
@@ -175,7 +177,7 @@ public final class JdbcLive {
       }
     }
     JsonNode preview =
-        Main.JSON.readTree(
+        Json.MAPPER.readTree(
             process(true, true, cli, "from-sql", "--snapshot", snapshot, "--scale", "0.5"));
     check(
         preview.path("mode").asText().equals("preview")
@@ -206,7 +208,7 @@ public final class JdbcLive {
     check(refusal.contains("同一达梦库"), refusal);
     src.count("SELECT COUNT(*) FROM {s}.C", 24);
     JsonNode applied =
-        Main.JSON.readTree(
+        Json.MAPPER.readTree(
             process(
                 true, true, cli, "from-sql", "--snapshot", snapshot, "--scale", "0.5", "--apply"));
     check(

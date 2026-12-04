@@ -1,6 +1,8 @@
-package datagen;
+package datagen.snapshot;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import datagen.io.Json;
+import datagen.query.QueryTables;
 import java.io.BufferedReader;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -12,7 +14,9 @@ import java.util.*;
 /**
  * Replay synthetic rows into a separate DM database. The manifest and spool are never SQL scripts.
  */
-final class Apply {
+public final class Apply {
+  private Apply() {}
+
   private static final int BATCH_SIZE = 256;
 
   static String quote(String s) {
@@ -273,7 +277,7 @@ final class Apply {
         + ddl.body();
   }
 
-  static JsonNode run(Connection target, JsonNode manifest, Path rowsFile) throws Exception {
+  public static JsonNode run(Connection target, JsonNode manifest, Path rowsFile) throws Exception {
     JsonNode version = manifest.path("format_version");
     check(
         version.isIntegralNumber() && version.canConvertToInt() && version.intValue() == 1,
@@ -332,7 +336,7 @@ final class Apply {
           && schemaExists(target, schema)) {
         execute(target, "SET SCHEMA " + quote(schema));
       }
-      return Main.JSON.valueToTree(Export.explain(target, validatedSql));
+      return Json.MAPPER.valueToTree(Export.explain(target, validatedSql));
     } catch (Exception e) {
       throw new SQLException("测试数据已提交，但收集统计信息或获取执行计划失败", e);
     }
@@ -456,7 +460,7 @@ final class Apply {
       for (long i = 0; i < t.rows; i++) {
         String line = rows.readLine();
         check(line != null, "行文件提前结束：" + t.qualified + " 第 " + (i + 1) + " 行");
-        JsonNode values = Main.JSON.readTree(line);
+        JsonNode values = Json.MAPPER.readTree(line);
         check(
             values != null && values.isArray() && values.size() == t.columns.size(),
             "行宽与表定义不符：" + t.qualified + " 第 " + (i + 1) + " 行");

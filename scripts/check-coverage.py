@@ -19,8 +19,14 @@ missing = set(src.rglob("*.rs")) - set(src.rglob("tests.rs")) - files.keys()
 if missing:
     sys.exit(f"Missing Rust coverage for {missing}")
 report = ET.parse(sys.argv[2])
-java_sources = {p.name for p in Path("jdbc/src/main/java").rglob("*.java")}
-if java_sources != {f.get("name") for f in report.findall(".//sourcefile")}:
+java_root = Path("jdbc/src/main/java")
+java_sources = {p.relative_to(java_root).as_posix() for p in java_root.rglob("*.java")}
+reported_sources = {
+    f"{package.attrib['name']}/{source.attrib['name']}"
+    for package in report.findall("package")
+    for source in package.findall("sourcefile")
+}
+if java_sources != reported_sources:
     sys.exit("Missing Java source coverage")
 counter = report.find("counter[@type='LINE']")
 covered, missed = int(counter.get("covered")), int(counter.get("missed"))

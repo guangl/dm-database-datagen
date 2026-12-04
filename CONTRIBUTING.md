@@ -25,6 +25,8 @@ cargo test --locked
 cargo run --locked -- generate --table app.demo --rows 2
 ```
 
+Java 入口为 `datagen.Main`。`datagen.snapshot` 负责快照导出、复现布局读取和目标库写入，`datagen.query` 负责 SQL 解析，`datagen.io` 维护共用的 JSON 配置。
+
 修改 `jdbc/src/` 或 Java 依赖时，使用 Python 3.8+ 和 JDK 8+ 在仓库根目录运行 `python jdbc/build.py`，把重新生成的 `jdbc/datagen-jdbc.jar` 与对应源码一并提交。更新打包依赖时，应同步检查固定版本、SHA-256 和[第三方声明](jdbc/THIRD-PARTY.txt)。
 
 双库测试会创建临时模式、建表和写入数据。使用两个独立的专用 DM8 实例，分别设置 `DM_SOURCE_JDBC_URL`、`DM_SOURCE_JDBC_USER`、`DM_SOURCE_JDBC_PASSWORD` 和对应的 `DM_TARGET_JDBC_*`，再执行：

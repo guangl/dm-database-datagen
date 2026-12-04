@@ -1,8 +1,9 @@
 package datagen;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
+import datagen.io.Json;
+import datagen.snapshot.Apply;
+import datagen.snapshot.Export;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -21,13 +22,9 @@ import java.sql.DriverManager;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.List;
-import java.util.Collections;
 import java.util.Properties;
 
 public final class Main {
-  static final ObjectMapper JSON =
-      new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
   private static final String USAGE =
       "java -jar datagen-jdbc.jar export (--sql-file FILE|- | --sql SQL) [--repro-layout FILE] [--out FILE|-]\n"
           + "java -jar datagen-jdbc.jar apply --manifest FILE --rows FILE [--out FILE|-]\n"
@@ -99,7 +96,7 @@ public final class Main {
       if (!options.containsKey("--manifest") || !options.containsKey("--rows")) {
         throw new IllegalArgumentException("apply requires --manifest and --rows");
       }
-      manifest = JSON.readTree(Paths.get(options.get("--manifest")).toFile());
+      manifest = Json.MAPPER.readTree(Paths.get(options.get("--manifest")).toFile());
       if (manifest == null || !manifest.isObject())
         throw new IllegalArgumentException("invalid manifest");
       rows = Paths.get(options.get("--rows"));
@@ -119,13 +116,13 @@ public final class Main {
     try {
       Object result;
       try (Connection c = connect(export ? "SOURCE" : "TARGET")) {
-        result = export ? Export.capture(c, sql, reproColumns(options.get("--repro-layout"))) : Apply.run(c, manifest, rows);
+        result = export ? Export.capture(c, sql, options.get("--repro-layout")) : Apply.run(c, manifest, rows);
       }
       if (temp == null) {
-        JSON.writerWithDefaultPrettyPrinter().writeValue(System.out, result);
+        Json.MAPPER.writerWithDefaultPrettyPrinter().writeValue(System.out, result);
       } else {
         try (OutputStream out = Files.newOutputStream(temp)) {
-          JSON.writerWithDefaultPrettyPrinter().writeValue(out, result);
+          Json.MAPPER.writerWithDefaultPrettyPrinter().writeValue(out, result);
         }
         try {
           Files.move(
@@ -137,29 +134,6 @@ public final class Main {
     } finally {
       if (temp != null) Files.deleteIfExists(temp);
     }
-  }
-
-  private static String field(JsonNode node, String name) {
-    JsonNode value = node.path(name);
-    if (!value.isTextual() || value.textValue().isEmpty())
-      throw new IllegalArgumentException("Invalid repro layout field: " + name);
-    return value.textValue();
-  }
-
-  private static Map<Export.Name, List<String>> reproColumns(String path) throws IOException {
-    if (path == null) return null;
-    JsonNode layout = JSON.readTree(Paths.get(path).toFile());
-    if (layout == null || !layout.isObject()) throw new IllegalArgumentException("Invalid repro layout");
-    Map<Export.Name, List<String>> columns = new HashMap<>();
-    for (String role : Arrays.asList("parent", "child")) {
-      JsonNode table = layout.path(role);
-      Export.Name name = new Export.Name(field(table, "schema"), field(table, "name"));
-      List<String> selected = role.equals("parent")
-          ? Arrays.asList(field(layout, "parent_id"), field(layout, "filter_a"), field(layout, "filter_b"))
-          : Collections.singletonList(field(layout, "foreign_key"));
-      if (columns.put(name, selected) != null) throw new IllegalArgumentException("Duplicate repro table");
-    }
-    return columns;
   }
 
   static Connection connect(String side) throws Exception {
