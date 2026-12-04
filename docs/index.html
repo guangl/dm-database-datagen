@@ -7,13 +7,15 @@
   <title>datagen · 达梦数据库测试数据生成工具</title>
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
-  <header>
-    <a class="brand" href="#top">datagen</a>
-    <a href="https://github.com/guangl/dm-database-datagen">GitHub ↗</a>
-  </header>
-  <div class="layout">
-    <nav aria-label="页内导航">
+<body id="top">
+  <a class="skip" href="#install">跳到使用指南</a>
+  <header class="mast">
+    <div class="wrap mast-inner">
+      <a class="brand" href="#top"><i aria-hidden="true"></i>datagen</a>
+      <div class="mast-links">
+        <details class="contents">
+          <summary>文档目录</summary>
+          <nav aria-label="章节导航">
       <a href="#install">安装</a>
       <a href="#windows">Windows 终端</a>
       <a href="#usage">查询与输出</a>
@@ -22,10 +24,24 @@
       <a href="#plugin">dameng-cli 插件</a>
       <a href="#shell">Shell 补全</a>
       <a href="#releases">发布与校验</a>
-    </nav>
-    <main id="top">
-      <h1>达梦数据库测试数据生成工具</h1>
-      <p class="intro">在终端运行 <code>datagen</code>，或通过 <code>dm datagen</code> 调用相同的命令。<a href="https://github.com/guangl/dm-database-datagen#readme">查看项目说明与业务用法</a></p>
+          </nav>
+        </details>
+        <a href="https://github.com/guangl/dm-database-datagen" lang="en">GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+  <main>
+    <div class="wrap hero">
+      <div class="lead">
+        <h1><span lang="en">datagen</span>达梦数据库测试数据生成工具</h1>
+        <p>从 SQL 查询采集快照，在独立测试库重建数据分布。</p>
+        <div class="actions"><a href="#install">安装工具 <span aria-hidden="true">↓</span></a><a href="#repro">双表查询复现 <span aria-hidden="true">↗</span></a></div>
+      </div>
+      <div class="art" aria-hidden="true">
+        <div class="stack"><i></i><i></i><i></i><i></i></div>
+      </div>
+    </div>
+    <div class="guide">
       <section id="install">
         <h2>安装</h2>
         <h3>从当前源码安装</h3>
@@ -108,7 +124,20 @@ datagen completions fish &gt; datagen.fish</code></pre>
         <p>发布目标覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 Windows x64、x86 和 ARM64。每个 Release 提供可执行文件、JDBC JAR 与 <code>SHA256SUMS</code>。GNU/Linux 资产在 Ubuntu 24.04 构建。</p>
         <p><a href="https://github.com/guangl/dm-database-datagen/blob/main/CHANGELOG.md">更新日志</a> · <a href="https://github.com/guangl/dm-database-datagen/releases">版本与校验文件</a> · <a href="https://crates.io/crates/dm-database-datagen">crates.io 包</a> · <a href="https://github.com/guangl/dm-database-datagen/blob/HEAD/LICENSE">Apache-2.0 许可证</a></p>
       </section>
-    </main>
-  </div>
+    </div>
+  </main>
+  <footer class="wrap"><a href="https://github.com/guangl/dm-database-datagen#readme">项目说明与业务用法 ↗</a><a href="#top">返回顶部 ↑</a></footer>
+  <script>
+    const contents = document.querySelector('.contents');
+    document.addEventListener('click', event => {
+      if (!contents.contains(event.target) || event.target.closest('nav a')) contents.open = false;
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && contents.open) {
+        contents.open = false;
+        contents.querySelector('summary').focus();
+      }
+    });
+  </script>
 </body>
 </html>
