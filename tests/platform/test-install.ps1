@@ -9,7 +9,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $binary = (Get-Item -LiteralPath $BinaryPath).FullName
-$installer = Join-Path $PSScriptRoot '..\docs\install.ps1'
+$installer = Join-Path $PSScriptRoot '..\..\docs\install.ps1'
 $native = [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITECTURE', 'Machine')
 $nativeArch = @{ AMD64 = 'x64'; x86 = 'x86'; ARM64 = 'arm64' }["$native"]
 if (-not $Architecture) { $Architecture = $nativeArch }

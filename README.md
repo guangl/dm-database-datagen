@@ -155,7 +155,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --release --locked
-sh scripts/test-shell.sh target/release/datagen
+sh tests/platform/test-shell.sh target/release/datagen
 cargo package --locked
 ```
 
@@ -210,4 +210,4 @@ GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 
 
 报告比较组合分布、表行数和块数、两个关联列和两个过滤列的不同值数、空值数和桶频数，以及映射索引的不同键数、叶块数和层数。桶频数按大小比较；两个未知值也可能相等。计划按位置对照层级、算子、表和索引角色、扫描方向及估算行数。报告中的空差异仅覆盖这些字段；仍需核对谓词、分区裁剪和故障时的运行证据。范围条件、多表链、绑定敏感游标的自动重放，以及宕机根因判定均超出当前版本范围。
 
-离线回归可运行 `cargo build --locked` 和 `python3 tests/repro_roundtrip.py target/debug/datagen`。回归使用 SQLite 验证分布 SQL 往返，达梦专用统计过程需另在 DM 测试实例验收。
+离线回归可运行 `cargo build --locked` 和 `python3 tests/repro/roundtrip.py target/debug/datagen`。回归使用 SQLite 验证分布 SQL 往返，达梦专用统计过程需另在 DM 测试实例验收。

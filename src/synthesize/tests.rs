@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{Column, ForeignKey, Index, TableName};
+use crate::snapshot::model::{Column, ForeignKey, Index, TableName};
 use std::collections::HashSet;
 
 fn analysis() -> Analysis {
@@ -156,7 +156,7 @@ fn handles_empty_and_missing_stats_and_detects_infeasible_unique() {
 
 #[test]
 fn chinese_frequency_histogram_keeps_skew_and_preserves_endpoints_without_buckets() {
-    use crate::model::Bucket;
+    use crate::snapshot::model::Bucket;
     let mut c = number("STATUS", 2);
     c.data_type = "VARCHAR".into();
     c.length = Some(10);
@@ -273,7 +273,7 @@ fn scaled_key_literals_from_parent_and_foreign_key_are_unique_and_reachable() {
 
 #[test]
 fn scientific_decimal_histogram_stays_exact() {
-    use crate::model::Bucket;
+    use crate::snapshot::model::Bucket;
     let mut c = number("PRICE", 3);
     c.data_type = "DECIMAL".into();
     c.precision = Some(8);
@@ -428,7 +428,7 @@ fn histogram_rounding_reserves_a_row_for_rare_values() {
 fn incomplete_or_invalid_histogram_uses_fallback_and_warns() {
     for (value, ndv, warning) in [("1", 2, "小于目标基数"), ("bad", 1, "无法转换")] {
         let mut col = number("A", ndv);
-        col.histogram = vec![crate::model::Bucket {
+        col.histogram = vec![crate::snapshot::model::Bucket {
             value: value.into(),
             count: 10,
         }];

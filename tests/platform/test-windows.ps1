@@ -5,8 +5,8 @@ param([Parameter(Mandatory)][string]$BinaryPath)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $binary = (Get-Item -LiteralPath $BinaryPath).FullName
-$snapshot = Join-Path $PSScriptRoot '..\tests\fixtures\orders.snapshot.json'
-$referenceJar = Join-Path $PSScriptRoot '..\jdbc\datagen-jdbc.jar'
+$snapshot = Join-Path $PSScriptRoot '..\fixtures\orders.snapshot.json'
+$referenceJar = Join-Path $PSScriptRoot '..\..\jdbc\datagen-jdbc.jar'
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('datagen ' + [char]0x6D4B + ' ' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($stage)

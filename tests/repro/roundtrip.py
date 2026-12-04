@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 BIN = Path(sys.argv[1]).resolve()
-FIXTURE = Path(__file__).parent / "fixtures/orders.snapshot.json"
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/orders.snapshot.json"
 
 
 def run(*args):

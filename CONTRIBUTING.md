@@ -2,6 +2,18 @@
 
 复现问题时，请提供 `datagen --version`、操作系统及架构、实际命令、退出码、预期结果和实际结果。涉及数据库时，请使用可分享的最小建表语句或合成快照，并附上 DM8 和 Java 版本。安全问题见[安全报告方式](SECURITY.md)。
 
+## 目录导航
+
+| 目录 | 内容 |
+| --- | --- |
+| `src/cli/` | 命令行参数、子命令实现和插件入口 |
+| `src/query/` | SQL 文件解码和查询分析 |
+| `src/snapshot/`、`src/synthesize/` | 快照格式、表结构模型和测试数据合成 |
+| `jdbc/`、`src/jdbc.rs` | Java JDBC 工具与调用它的 Rust 桥接模块 |
+| `tests/` | 顶层为 Cargo 集成测试，`platform/` 验证 Shell 和安装器，`jdbc/` 和 `repro/` 分别验证 JDBC 契约和复现流程，`fixtures/` 存放共享样例和测试驱动 |
+| `scripts/` | 覆盖率采集与阈值检查 |
+| `docs/` | GitHub Pages 站点和公开安装脚本 |
+
 ## 本地开发
 
 使用 Rust 1.89 或更新版本。仓库包含已构建的 JDBC JAR，修改 Rust 代码或运行离线测试可以直接使用 Cargo。

@@ -1,3 +1,5 @@
+pub(crate) mod input;
+
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
@@ -14,7 +16,7 @@ use sqlparser::{
     tokenizer::{Token, Tokenizer, Whitespace},
 };
 
-use crate::model::TableName;
+use crate::snapshot::model::TableName;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct ColumnRef {
