@@ -23,7 +23,7 @@ cargo test --locked --test from_sql_live -- --ignored
 
 ## 提交变更
 
-从 `main` 创建分支，提交范围聚焦在要解决的问题。Pull Request 请描述使用者可观察到的行为、验证命令和实际测试过的平台。涉及 CLI 参数、快照格式或安装方式的改动，请同步更新[使用说明](README.md)和[更新日志](CHANGELOG.md)的 `Unreleased` 段。
+从 `main` 创建分支，提交范围聚焦在要解决的问题。Pull Request 请描述使用者可观察到的行为、验证命令和实际测试过的平台。涉及 CLI 参数、快照格式或安装方式的改动，请同步更新[使用说明](README.md)、[GitHub Pages 使用指南](docs/index.html)和[更新日志](CHANGELOG.md)的 `Unreleased` 段。
 
 ## 维护者发布
 

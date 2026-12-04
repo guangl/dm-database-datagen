@@ -26,6 +26,8 @@ datagen generate --table app.demo --rows 2 > sample.sql
 # 第一行：INSERT INTO "APP"."DEMO" (ID, NAME) VALUES (1, 'row_1');
 ```
 
+需要在生产数据留在域内的条件下复现双表查询时，请使用 [`datagen repro` 工作流](#生产数据留在域内的双表查询复现)。如果要估算普通 SELECT 涉及的表行数或生成测试数据，可使用下文的 JDBC 快照流程。
+
 ### 查看运行日志
 
 `generate` 和 `from-sql` 默认以 `info` 级别向标准错误输出带时间戳的阶段和耗时。用 `--log-level debug` 可查看长时间生成 SQL 时的行数进度，以及快照中每张表的计划行数。用 `2>` 可将日志单独保存。
@@ -203,6 +205,8 @@ GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 
    ```sh
    datagen repro compare --case case.json --layout test-layout.json --snapshot test-snapshot.json --groups test-groups.json -o comparison.json
    ```
+
+先看 `groups_equal` 判断组合分布是否一致，再看 `compared_stats_equal` 判断采集的统计是否一致。`operator_differences` 按节点位置列出计划差异；提供运行指标时，`baseline_runtime` 与 `target_runtime` 分别列出两侧实测值。
 
 报告比较组合分布、表行数和块数、两个关联列和两个过滤列的不同值数、空值数和桶频数，以及映射索引的不同键数、叶块数和层数。桶频数按大小比较；两个未知值也可能相等。计划按位置对照层级、算子、表和索引角色、扫描方向及估算行数。报告中的空差异仅覆盖这些字段；仍需核对谓词、分区裁剪和故障时的运行证据。范围条件、多表链、绑定敏感游标的自动重放，以及宕机根因判定均超出当前版本范围。
 
