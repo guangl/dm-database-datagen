@@ -1,0 +1,134 @@
+"""Offline SQL round-trip regression. Run after cargo build with the binary as argv[1]."""
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+BIN = Path(sys.argv[1]).resolve()
+FIXTURE = Path(__file__).parent / "fixtures/orders.snapshot.json"
+
+
+def run(*args):
+    return subprocess.check_output([BIN, "repro", *args], text=True)
+
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    layout = {
+        "parent": {"schema": "main", "name": "P"},
+        "child": {"schema": "main", "name": "C"},
+        "parent_id": "ID", "child_id": "ID", "foreign_key": "PID",
+        "filter_a": "TENANT", "filter_b": "STATUS", "indexes": ["IX_STATUS"]
+    }
+    layout_file = root / "layout.json"
+    layout_file.write_text(json.dumps(layout))
+    profile = run("profile", "--layout", layout_file)
+    ddl = """CREATE TABLE dual(x); INSERT INTO dual VALUES(1);
+             CREATE TABLE p(id INTEGER PRIMARY KEY,tenant INTEGER,status INTEGER);
+             CREATE TABLE c(id INTEGER PRIMARY KEY,pid INTEGER REFERENCES p(id));"""
+
+    def database():
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        db.executescript(ddl)
+        return db
+
+    def measure(db, a, b):
+        return [dict(row) for row in db.execute(profile, {"a": a, "b": b})]
+
+    source = database()
+    source.executescript("""INSERT INTO p VALUES(41,74,55),(52,74,55),(63,8,NULL),(64,9,66);
+                            INSERT INTO c VALUES(12,41),(15,41),(18,52);""")
+    groups = root / "groups.json"
+    groups.write_text(json.dumps(measure(source, 74, 55)))
+    raw = json.loads(FIXTURE.read_text())
+    child, parent = raw["tables"]
+    for table, name, cols in [(parent, "P", ["ID", "OTHER", "TENANT", "STATUS"]),
+                              (child, "C", ["ID", "PID"])]:
+        table["name"] = {"schema": "main", "name": name}
+        for col, new_name in zip(table["columns"], cols):
+            col["name"] = new_name
+    plan = raw["source_plan"]
+    for row in plan["rows"]:
+        if row[5] == "ORDERS":
+            row[5] = "P"
+    snapshot = root / "snapshot.json"
+    snapshot.write_text(json.dumps(raw))
+    case = root / "case.json"
+    shared = ["--layout", layout_file, "--groups", groups, "--snapshot", snapshot]
+    run("pack", *shared, "-o", case)
+    payload = case.read_text()
+    for secret in ["已付", "IX_STATUS", "JDBC_DEMO", "TENANT", "395121306", "CREATE TABLE"]:
+        assert secret not in payload
+    sql = run("sql", "--case", case, "--layout", layout_file, "--stats-after", "2")
+    assert [line for line in sql.splitlines() if line.startswith("CALL SP_COL")] == [
+        "CALL SP_COL_STAT_INIT('main','P','ID');",
+        "CALL SP_COL_STAT_INIT('main','P','TENANT');",
+        "CALL SP_COL_STAT_INIT('main','P','STATUS');",
+        "CALL SP_COL_STAT_INIT('main','C','PID');",
+    ]
+    assert [len(t["columns"]) for t in json.loads(payload)["stats"]] == [3, 1]
+    child["columns"][0]["distinct"] = 99999
+    parent["columns"][1]["distinct"] = 88888
+    snapshot.write_text(json.dumps(raw))
+    target = database()
+    target.executescript("BEGIN;\n" + "\n".join(line for line in sql.splitlines()
+                                                if not line.startswith("CALL ")))
+    assert measure(target, 1, 1) == measure(source, 74, 55)
+    report = json.loads(run("compare", "--case", case, *shared))
+    assert report["compared_stats_equal"] and report["groups_equal"] and not report["operator_differences"]
+    legacy = json.loads(payload)
+    legacy["version"] = 1
+    legacy["stats"][1]["columns"].insert(0, {"distinct": 123, "nulls": 0, "bucket_counts": []})
+    legacy_file = root / "legacy.json"
+    legacy_file.write_text(json.dumps(legacy))
+    assert json.loads(run("compare", "--case", legacy_file, *shared))["compared_stats_equal"]
+    plan["rows"][0][9] = "999"
+    snapshot.write_text(json.dumps(raw))
+    report = json.loads(run("compare", "--case", case, *shared))
+    assert report["operator_differences"][0]["target"]["estimate"] == 999
+    source.execute("INSERT INTO c VALUES(99,999)")
+    groups.write_text(json.dumps(measure(source, 74, 55)))
+    assert subprocess.run([BIN, "repro", "pack", *shared, "-o", case],
+                          capture_output=True).returncode != 0
+    assert case.read_text() == payload
+    def reject(*args, message):
+        result = subprocess.run([BIN, "repro", *args], capture_output=True)
+        assert result.returncode != 0 and message in result.stderr.decode(), result.stderr.decode()
+
+    groups.write_text(json.dumps(measure(target, 1, 1)))
+    metrics = root / "metrics.json"
+    metrics.write_text(json.dumps([{"actual_rows": i} for i in range(len(plan["rows"]))]))
+    incident = root / "incident.json"
+    incident.write_text(json.dumps(plan))
+    run("pack", *shared, "--incident-plan", incident, "--runtime", metrics, "-o", case)
+    comparison = json.loads(run("compare", "--case", case, *shared, "--runtime", metrics))
+    assert comparison["incident_plan"] and comparison["target_runtime"] == comparison["baseline_runtime"]
+    metrics.write_text("[]")
+    reject("compare", "--case", case, *shared, "--runtime", metrics, message="节点数不同")
+    reject("compare", "--case", case, *shared, "-o", case, message="覆盖输入")
+    reject("profile", "--layout", layout_file, "-o", layout_file, message="覆盖输入")
+    reject("sql", "--case", case, "--layout", layout_file, "-o", case, message="覆盖输入")
+    reject("sql", "--case", case, "--layout", layout_file, "--stats-after", "200", message="超出父表行数")
+    assert run("sql", "--case", case, "--layout", layout_file, "--stats-after", "0").startswith("CALL SP_TAB_STAT")
+    for field, value, expected in [
+        ("OPERATION","unrecognized","未收录的算子"), ("SCAN_TYPE","sideways","扫描类型"),
+        ("IDX_NAME","missing","索引未映射"), ("TAB_NAME","missing","计划表未映射")
+    ]:
+        bad = json.loads(incident.read_text())
+        bad["rows"][0][bad["columns"].index(field)] = value
+        raw["source_plan"] = bad
+        snapshot.write_text(json.dumps(raw))
+        reject("pack", *shared, message=expected)
+    raw["source_plan"] = plan
+    snapshot.write_text(json.dumps(raw))
+    group = dict(a=1,b=1,parents=1,fanout=0)
+    for rows,expected in [([group,group],"重复分组"),([dict(group,parents=0)],"无效分组"),
+                          ([dict(group,parents=2**63)],"BIGINT")]:
+        groups.write_text(json.dumps(rows))
+        reject("pack", *shared, message=expected)
+    for changes, expected in [({"indexes":["I","I"]},"重复索引"),({"filter_a":"STATUS"},"不同的表和列")]:
+        layout_file.write_text(json.dumps({**layout,**changes}))
+        reject("profile", "--layout", layout_file, message=expected)

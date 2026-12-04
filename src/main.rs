@@ -4,6 +4,7 @@ mod jdbc;
 mod model;
 mod plugin;
 mod query;
+mod repro;
 mod snapshot;
 mod sql_input;
 mod synthesize;
@@ -38,6 +39,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// 双表等值查询的分布采集、脱敏打包、合成与基线比较
+    Repro {
+        #[command(subcommand)]
+        action: repro::Action,
+        #[arg(short, long, global = true)]
+        output: Option<PathBuf>,
+    },
     /// 导出可独立运行的达梦 JDBC JAR
     JdbcJar {
         #[arg(short, long, value_name = "FILE")]
@@ -89,6 +97,7 @@ async fn write_buffered(
 
 async fn write_command(command: Command, file: Option<fs::File>) -> Result<()> {
     match command {
+        Command::Repro { action, .. } => write_buffered(file, move |out| action.run(out)).await,
         Command::JdbcJar { .. } => write_buffered(file, |out| Ok(out.write_all(jdbc::JAR)?)).await,
         Command::FromSql { options, .. } => {
             let report = from_sql::run(options).await?;
@@ -121,7 +130,9 @@ async fn write_command(command: Command, file: Option<fs::File>) -> Result<()> {
 async fn run(command: Command) -> Result<()> {
     let path = match &command {
         Command::JdbcJar { output } => Some(output.clone()),
-        Command::FromSql { output, .. } | Command::Generate { output, .. } => output.clone(),
+        Command::Repro { output, .. }
+        | Command::FromSql { output, .. }
+        | Command::Generate { output, .. } => output.clone(),
         _ => None,
     };
     let Some(path) = path else {
@@ -129,6 +140,9 @@ async fn run(command: Command) -> Result<()> {
     };
     if let Command::FromSql { options, .. } = &command {
         options.check_output(&path)?;
+    }
+    if let Command::Repro { action, .. } = &command {
+        action.check_output(&path)?;
     }
     match fs::symlink_metadata(&path) {
         Ok(metadata) => ensure!(
