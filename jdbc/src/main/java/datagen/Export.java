@@ -25,7 +25,8 @@ final class Export {
           + "c.DATA_PRECISION,c.DATA_SCALE,c.NULLABLE, "
           + "v.VIRTUAL_COLUMN FROM SYS.ALL_TAB_COLUMNS c JOIN SYS.ALL_TAB_COLS v ON "
           + "v.OWNER=c.OWNER AND v.TABLE_NAME=c.TABLE_NAME AND v.COLUMN_NAME=c.COLUMN_NAME "
-          + "WHERE c.OWNER=? AND c.TABLE_NAME=? ORDER BY c.COLUMN_ID";
+          + "JOIN SYS.ALL_OBJECTS o ON o.OWNER=c.OWNER AND o.OBJECT_NAME=c.TABLE_NAME "
+          + "AND o.OBJECT_TYPE='TABLE' WHERE c.OWNER=? AND c.TABLE_NAME=?";
   private static final String INDEXES =
       "SELECT i.INDEX_NAME,i.UNIQUENESS,c.COLUMN_NAME,c.DESCEND, "
           + "CASE WHEN i.GENERATED='Y' OR EXISTS(SELECT 1 FROM SYS.ALL_CONSTRAINTS k "
@@ -44,7 +45,7 @@ final class Export {
           + "WHERE k.OWNER=? AND k.TABLE_NAME=? AND k.CONSTRAINT_TYPE IN ('P','U','R') "
           + "ORDER BY k.CONSTRAINT_NAME,c.POSITION";
 
-  static Map<String, Object> capture(Connection db, String sql) throws SQLException {
+  static Map<String, Object> capture(Connection db, String sql, Map<Name, List<String>> reproColumns) throws SQLException {
     String schema = one(db, "SELECT SF_GET_SCHEMA_NAME_BY_ID(CURRENT_SCHID)").get(0);
     QueryTables query = QueryTables.parse(sql, schema);
     List<Name> roots = new ArrayList<>();
@@ -72,13 +73,16 @@ final class Export {
       if (tables.containsKey(name)) continue;
       TableInfo table;
       try {
-        table = table(db, name);
+        if (reproColumns != null && !reproColumns.containsKey(name))
+          throw new IllegalArgumentException("查询引用布局以外的基表");
+        table = table(db, name, reproColumns == null ? null : reproColumns.get(name));
       } catch (SQLException ex) {
         throw new SQLException(
             "读取 " + name.schema + "." + name.name + " 的定义或统计信息失败: " + ex.getMessage(), ex);
       }
       tables.put(name, table);
-      for (ForeignKey key : table.foreign_keys) pending.addLast(key.parent);
+      if (reproColumns == null)
+        for (ForeignKey key : table.foreign_keys) pending.addLast(key.parent);
     }
     Map<String, Object> snapshot = new LinkedHashMap<>();
     snapshot.put("format_version", 1);
@@ -106,7 +110,7 @@ final class Export {
     return result;
   }
 
-  private static TableInfo table(Connection db, Name name) throws SQLException {
+  private static TableInfo table(Connection db, Name name, List<String> selected) throws SQLException {
     TableInfo t = new TableInfo();
     t.name = name;
     t.ddl = ddl(db, "TABLE", name.schema, name.name);
@@ -125,7 +129,14 @@ final class Export {
         if (md.isAutoIncrement(i)) identities.add(md.getColumnName(i));
       }
     }
-    for (List<String> r : first(query(db, COLUMNS, name.schema, name.name)).rows) {
+    String columnSql = COLUMNS;
+    List<String> params = new ArrayList<>();
+    Collections.addAll(params, name.schema, name.name);
+    if (selected != null) {
+      columnSql += " AND c.COLUMN_NAME IN (" + String.join(",", Collections.nCopies(selected.size(), "?")) + ")";
+      params.addAll(selected);
+    }
+    for (List<String> r : first(query(db, columnSql + " ORDER BY c.COLUMN_ID", params.toArray(new String[0]))).rows) {
       ColumnInfo c = new ColumnInfo();
       c.name = required(r, 0);
       c.data_type = required(r, 1).trim();

@@ -302,3 +302,207 @@ fn scientific_decimal_histogram_stays_exact() {
         assert!(!domain.accepts(&integer, invalid));
     }
 }
+
+#[test]
+fn bounded_domains_generate_distinct_values_and_normalize_predicates() {
+    for (kind, low, high, literal, expected, invalid) in [
+        (
+            "TIME", "01:02:03", "01:03:03", "01:02:40", "01:02:40", "01:04:00",
+        ),
+        (
+            "TIMESTAMP",
+            "2025-01-01",
+            "2025-01-02",
+            "2025-01-01T12:00:00",
+            "2025-01-01 12:00:00",
+            "2025-01-03",
+        ),
+        ("REAL", "-8", "8", "2.5", "2.5", "NaN"),
+        ("DOUBLE", "1", "9", "8", "8", "10"),
+        ("VARCHAR", "A0", "A9", "A5", "A5", "B0"),
+        ("DECIMAL", "-100", "900", "2.00e2", "200", "201"),
+    ] {
+        let mut c = number("X", 4);
+        c.data_type = kind.into();
+        c.low = Some(low.into());
+        c.high = Some(high.into());
+        c.scale = Some(if kind == "DECIMAL" { -2 } else { 0 });
+        let (d, skipped) = Domain::new(&c, 4).unwrap();
+        assert!(!skipped && d.capacity() >= 4, "{kind}");
+        let values: HashSet<_> = (0..4).map(|i| d.value(i, 4)).collect();
+        assert_eq!(values.len(), 4, "{kind}");
+        assert!(values.iter().all(|v| d.accepts(&c, v)));
+        assert!(d.accepts(&c, literal));
+        assert_eq!(d.normalize(literal), expected);
+        assert!(!d.accepts(&c, invalid));
+    }
+}
+
+#[test]
+fn categorical_endpoints_and_invalid_ranges() {
+    for (low, high, ndv, expected) in [
+        ("单", "单", 1, vec!["单"]),
+        ("甲", "乙", 2, vec!["甲", "乙"]),
+    ] {
+        let mut c = number("C", ndv);
+        c.data_type = "VARCHAR".into();
+        c.low = Some(low.into());
+        c.high = Some(high.into());
+        let (d, skipped) = Domain::new(&c, 4).unwrap();
+        assert!(!skipped);
+        assert_eq!(d.capacity(), ndv as usize);
+        for (i, v) in expected.iter().enumerate() {
+            assert_eq!(d.value(i, expected.len()), *v);
+            assert!(d.accepts(&c, v));
+        }
+        assert!(!d.accepts(&c, "missing"));
+        assert_eq!(d.comparison_key("ab "), "AB");
+    }
+    for (low, high) in [("Z", "A"), ("A", "AB"), ("一", "二")] {
+        let c = Column {
+            data_type: "VARCHAR".into(),
+            length: Some(4),
+            low: Some(low.into()),
+            high: Some(high.into()),
+            ..Default::default()
+        };
+        let (d, skipped) = Domain::new(&c, 4).unwrap();
+        assert!(skipped);
+        assert_eq!(d.value(3, 4), "3");
+    }
+    for kind in [
+        "BOOLEAN",
+        "TINYINT",
+        "SMALLINT",
+        "BIGINT",
+        "TIME",
+        "TIMESTAMP",
+        "REAL",
+    ] {
+        let c = Column {
+            data_type: kind.into(),
+            high: Some(
+                if kind == "TIME" {
+                    "10:00:00"
+                } else if kind == "TIMESTAMP" {
+                    "2026-01-01"
+                } else {
+                    "1"
+                }
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let (d, skipped) = Domain::new(&c, 2).unwrap();
+        assert!(!skipped && d.capacity() >= 2);
+        assert!(d.accepts(&c, &d.value(0, 2)));
+    }
+    let c = number("N", 3);
+    let (d, _) = Domain::new(&c, 3).unwrap();
+    for invalid in ["", ".", "x", "1.2", "1e99999"] {
+        assert!(!d.accepts(&c, invalid));
+    }
+    assert!(
+        Domain::new(
+            &Column {
+                data_type: "BLOB".into(),
+                ..Default::default()
+            },
+            1
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn histogram_rounding_reserves_a_row_for_rare_values() {
+    let weights = vec![("a".into(), 100), ("b".into(), 1), ("c".into(), 1)];
+    assert_eq!(
+        histogram::apportion(weights.clone(), 5, 3, &[]),
+        vec![(3, "a".into()), (4, "b".into()), (5, "c".into())]
+    );
+    assert!(histogram::apportion(weights, 0, 3, &[]).is_empty());
+}
+
+#[test]
+fn incomplete_or_invalid_histogram_uses_fallback_and_warns() {
+    for (value, ndv, warning) in [("1", 2, "小于目标基数"), ("bad", 1, "无法转换")] {
+        let mut col = number("A", ndv);
+        col.histogram = vec![crate::model::Bucket {
+            value: value.into(),
+            count: 10,
+        }];
+        let tables = [table("T", 10, vec![col])];
+        let g = Generator::new(&tables, 1.0, 100, None, 1, &analysis()).unwrap();
+        assert!(g.warnings().iter().any(|w| w.contains(warning)));
+        assert_eq!(
+            generated(&g, 0).into_iter().collect::<HashSet<_>>().len(),
+            ndv as usize
+        );
+    }
+}
+
+#[test]
+fn empty_parent_requires_nullable_child_and_an_acyclic_reference() {
+    let p = table("P", 0, vec![number("ID", 1)]);
+    let mut c = table("C", 5, vec![number("PID", 1)]);
+    c.foreign_keys.push(ForeignKey {
+        columns: vec!["PID".into()],
+        parent: p.name.clone(),
+        parent_columns: vec!["ID".into()],
+    });
+    let mut tables = [p, c];
+    assert!(Generator::new(&tables, 1.0, 5, None, 1, &analysis()).is_err());
+    tables[1].columns[0].nullable = true;
+    let g = Generator::new(&tables, 1.0, 5, None, 1, &analysis()).unwrap();
+    assert_eq!(generated(&g, 1), vec![vec![None]; 5]);
+    tables[1].foreign_keys[0].parent = name("C");
+    assert!(Generator::new(&tables, 1.0, 5, None, 1, &analysis()).is_err());
+}
+
+#[test]
+fn overlapping_indexes_preserve_uniqueness_or_report_conflict() {
+    let mut t = table("T", 8, vec![number("A", 2), number("B", 2), number("C", 2)]);
+    t.unique_keys = vec![vec!["A".into(), "B".into()]];
+    let mut index = Index {
+        columns: vec!["B".into(), "C".into()],
+        distinct: Some(4),
+        ..Default::default()
+    };
+    t.indexes = vec![index.clone()];
+    let tables = [t.clone()];
+    let g = Generator::new(&tables, 1.0, 10, None, 1, &analysis()).unwrap();
+    assert!(g.warnings().iter().any(|s| s.contains("重叠")));
+    assert_eq!(
+        generated(&g, 0)
+            .iter()
+            .map(|r| &r[..2])
+            .collect::<HashSet<_>>()
+            .len(),
+        8
+    );
+    index.unique = true;
+    t.indexes = vec![index];
+    assert!(Generator::new(&[t], 1.0, 10, None, 1, &analysis()).is_err());
+}
+
+#[test]
+fn missing_stats_and_invalid_endpoint_use_index_cardinality() {
+    let mut col = number("X", 4);
+    col.distinct = None;
+    col.low = Some("invalid".into());
+    let mut t = table("T", 20, vec![col]);
+    t.indexes.push(Index {
+        columns: vec!["X".into()],
+        distinct: Some(3),
+        ..Default::default()
+    });
+    let tables = [t];
+    let g = Generator::new(&tables, 1.0, 20, None, 0, &analysis()).unwrap();
+    assert!(g.warnings().iter().any(|w| w.contains("统计边界")));
+    assert!(g.warnings().iter().any(|w| w.contains("缺少不同值")));
+    assert_eq!(
+        generated(&g, 0).into_iter().collect::<HashSet<_>>().len(),
+        3
+    );
+}

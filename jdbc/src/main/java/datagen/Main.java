@@ -21,13 +21,15 @@ import java.sql.DriverManager;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.List;
+import java.util.Collections;
 import java.util.Properties;
 
 public final class Main {
   static final ObjectMapper JSON =
       new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
   private static final String USAGE =
-      "java -jar datagen-jdbc.jar export (--sql-file FILE|- | --sql SQL) [--out FILE|-]\n"
+      "java -jar datagen-jdbc.jar export (--sql-file FILE|- | --sql SQL) [--repro-layout FILE] [--out FILE|-]\n"
           + "java -jar datagen-jdbc.jar apply --manifest FILE --rows FILE [--out FILE|-]\n"
           + "Connections: DM_SOURCE_JDBC_URL, DM_SOURCE_JDBC_USER, DM_SOURCE_JDBC_PASSWORD\n"
           + "             DM_TARGET_JDBC_URL, DM_TARGET_JDBC_USER, DM_TARGET_JDBC_PASSWORD";
@@ -73,7 +75,7 @@ public final class Main {
     if (!export && !"apply".equals(args[0])) throw new IllegalArgumentException(USAGE);
     String[] names =
         export
-            ? new String[] {"--out", "--sql", "--sql-file"}
+            ? new String[] {"--out", "--sql", "--sql-file", "--repro-layout"}
             : new String[] {"--out", "--manifest", "--rows"};
     Map<String, String> options = new HashMap<>();
     for (int i = 1; i < args.length; i += 2) {
@@ -105,7 +107,7 @@ public final class Main {
     }
     String output = options.getOrDefault("--out", "-");
     Path file = "-".equals(output) ? null : Paths.get(output).toAbsolutePath().normalize();
-    for (String input : Arrays.asList("--sql-file", "--manifest", "--rows")) {
+    for (String input : Arrays.asList("--sql-file", "--manifest", "--rows", "--repro-layout")) {
       if (file != null && options.containsKey(input) && !"-".equals(options.get(input))) {
         Path other = Paths.get(options.get(input)).toAbsolutePath().normalize();
         if (file.equals(other) || (Files.exists(file) && Files.isSameFile(file, other))) {
@@ -117,7 +119,7 @@ public final class Main {
     try {
       Object result;
       try (Connection c = connect(export ? "SOURCE" : "TARGET")) {
-        result = export ? Export.capture(c, sql) : Apply.run(c, manifest, rows);
+        result = export ? Export.capture(c, sql, reproColumns(options.get("--repro-layout"))) : Apply.run(c, manifest, rows);
       }
       if (temp == null) {
         JSON.writerWithDefaultPrettyPrinter().writeValue(System.out, result);
@@ -135,6 +137,29 @@ public final class Main {
     } finally {
       if (temp != null) Files.deleteIfExists(temp);
     }
+  }
+
+  private static String field(JsonNode node, String name) {
+    JsonNode value = node.path(name);
+    if (!value.isTextual() || value.textValue().isEmpty())
+      throw new IllegalArgumentException("Invalid repro layout field: " + name);
+    return value.textValue();
+  }
+
+  private static Map<Export.Name, List<String>> reproColumns(String path) throws IOException {
+    if (path == null) return null;
+    JsonNode layout = JSON.readTree(Paths.get(path).toFile());
+    if (layout == null || !layout.isObject()) throw new IllegalArgumentException("Invalid repro layout");
+    Map<Export.Name, List<String>> columns = new HashMap<>();
+    for (String role : Arrays.asList("parent", "child")) {
+      JsonNode table = layout.path(role);
+      Export.Name name = new Export.Name(field(table, "schema"), field(table, "name"));
+      List<String> selected = role.equals("parent")
+          ? Arrays.asList(field(layout, "parent_id"), field(layout, "filter_a"), field(layout, "filter_b"))
+          : Collections.singletonList(field(layout, "foreign_key"));
+      if (columns.put(name, selected) != null) throw new IllegalArgumentException("Duplicate repro table");
+    }
+    return columns;
   }
 
   static Connection connect(String side) throws Exception {

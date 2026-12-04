@@ -30,3 +30,11 @@ cargo test --locked --test from_sql_live -- --ignored
 1. 将本次发布的 `Unreleased` 条目移到形如 `## [0.1.0] - YYYY-MM-DD` 的段落，填入实际版本和日期，保留新的 `Unreleased` 段，并补上版本标签链接。
 2. 对齐 `Cargo.toml` 和 `Cargo.lock` 的版本，运行上述测试及 `cargo publish --locked --dry-run`，确认 crate 能重新构建。
 3. 推送与 Cargo 版本匹配的 `v<版本>` 标签。工作流构建二进制、JDBC JAR 和校验清单，发布 GitHub Release 与 crate。发布配置见[工作流](https://github.com/guangl/dm-database-datagen/blob/main/.github/workflows/ci.yml)。
+
+### 行覆盖率
+
+在 Linux 或 macOS 上运行 `scripts/coverage.sh`。需要 Python 3、JDK 11 或以上、Rust 的 `llvm-tools-preview` 组件和 `cargo-llvm-cov`（CI 使用 0.8.7）。脚本首次运行会下载并校验 JaCoCo 0.8.14。
+
+Rust 与 Java JDBC 分别按生产源码的可执行行计算，任一项低于 95% 即返回失败；判断使用原始行数。Rust 单元测试放在独立的 tests.rs 文件中，Java 只统计 jdbc/src/main/java 编译出的类。每次使用新的插桩构建目录和执行数据，报告输出至 target/coverage/rust.info 和 target/coverage/java.xml。
+
+离线测试使用 JDBC 测试驱动提供目录和事务响应，并通过 CLI 执行导出、数据生成、写入和异常恢复。真实达梦的独立源库/目标库测试仍需单独运行。
