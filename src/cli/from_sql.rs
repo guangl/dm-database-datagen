@@ -23,7 +23,7 @@ pub struct Options {
     /// 从文件读取 UTF-8 或带 BOM 的 UTF-16 查询，使用 - 从标准输入读取
     #[arg(long, value_name = "PATH")]
     sql_file: Option<PathBuf>,
-    /// 读取包含 SQL、表结构、统计信息和执行计划的 JSON 快照
+    /// 读取包含 SQL、表结构、统计信息和执行计划的 TOML 或 JSON 快照
     #[arg(long, value_name = "FILE")]
     snapshot: Option<PathBuf>,
     /// 按源表行数缩放

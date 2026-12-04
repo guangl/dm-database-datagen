@@ -21,6 +21,7 @@ name = "datagen"
 path = "src/main.rs"
 
 [dependencies]
+csv = "1.4"
 same-file = "1.0"
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"

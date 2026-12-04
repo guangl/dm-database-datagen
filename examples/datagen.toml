@@ -1,9 +1,9 @@
 # 输入文件与输出文件的相对路径以本配置所在目录为准。
-snapshot = "snapshot.json"
-groups = "groups.json"
+snapshot = "snapshot.toml"
+groups = "groups.csv"
 output = "case.json"
-# incident_plan = "incident-plan.json"
-# runtime = "metrics.json"
+# incident_plan = "incident-plan.csv"
+# runtime = "metrics.csv"
 
 [layout]
 parent = { schema = "APP", name = "ORDERS" }

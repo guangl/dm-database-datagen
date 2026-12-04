@@ -1,30 +1,18 @@
+pub(crate) mod files;
 pub(crate) mod model;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
-    io::BufReader,
     path::Path,
 };
 
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 
 use crate::query::{self, Analysis};
 use model::{Table, TableName};
 
 pub const FORMAT_VERSION: u32 = 1;
-
-pub(crate) async fn read_json<T: DeserializeOwned + Send + 'static>(path: &Path) -> Result<T> {
-    let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let file = File::open(&path).with_context(|| format!("打开 {} 失败", path.display()))?;
-        serde_json::from_reader(BufReader::new(file))
-            .with_context(|| format!("读取 JSON 文件 {} 失败", path.display()))
-    })
-    .await
-    .context("读取 JSON 文件的任务中断")?
-}
 
 #[derive(Deserialize, Serialize)]
 pub struct ExecutionPlan {
@@ -45,7 +33,10 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub async fn read(path: &Path) -> Result<Self> {
-        let snapshot: Self = read_json(path).await.context("读取输入快照失败")?;
+        let path = path.to_owned();
+        let snapshot = tokio::task::spawn_blocking(move || Self::from_file(&path))
+            .await
+            .context("读取快照任务中断")??;
         ensure!(
             snapshot.format_version == FORMAT_VERSION,
             "不支持快照版本 {}，需要版本 {FORMAT_VERSION}",

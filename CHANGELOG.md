@@ -6,6 +6,8 @@
 
 ### 文件输入
 
+- 默认手写输入采用 TOML 快照与 CSV 分组，历史执行计划和运行指标也支持 CSV。`datagen init` 生成可立即运行的三个样例文件。原有 JSON 输入兼容。
+
 - 移除 JDBC 驱动、Java 桥接程序、`jdbc-jar` 和在线写入选项 `--apply`。已有 v1 快照和 v1/v2 复现包继续可用。
 - `from-sql --sql-file` 离线分析 SELECT；`--snapshot` 预览计划行数，搭配 `--rows` 可将合成测试行导出为 NDJSON。
 - 双表复现使用快照和分组计数文件。`datagen init` 生成输入路径和布局配置，`datagen capture` 生成复现包。旧的连接配置请按新样例迁移。分步命令为 `repro profile/pack/sql/compare`。

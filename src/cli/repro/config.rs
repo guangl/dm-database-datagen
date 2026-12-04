@@ -1,4 +1,4 @@
-use super::{CaptureData, Layout, pack, read};
+use super::{CaptureData, Layout, pack, read_groups};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
@@ -8,8 +8,8 @@ use std::{
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Config {
-    pub(super) layout: Layout,
+struct Config {
+    layout: Layout,
     snapshot: PathBuf,
     groups: PathBuf,
     output: Option<PathBuf>,
@@ -18,7 +18,7 @@ pub(super) struct Config {
 }
 
 impl Config {
-    pub(super) fn read(path: &Path) -> Result<Self> {
+    fn read(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path).with_context(|| {
             format!(
                 "读取 {} 失败，可用 datagen init 生成文件配置",
@@ -60,8 +60,8 @@ pub(crate) async fn run(path: &Path, output: Option<PathBuf>) -> Result<()> {
     crate::cli::write_to(Some(&output), |file| {
         crate::cli::write_buffered(file, move |out| {
             let data = CaptureData {
-                snapshot: read(&snapshot)?,
-                groups: read(&groups)?,
+                snapshot: crate::snapshot::Snapshot::from_file(&snapshot)?,
+                groups: read_groups(&groups)?,
             };
             Ok(serde_json::to_writer_pretty(
                 out,

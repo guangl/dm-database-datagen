@@ -8,17 +8,25 @@
 
 ## 从文件开始
 
-`datagen` 离线读取文件。普通查询分析只需一份 SELECT 文件。生成与实际表结构匹配的测试行时，请提供 UTF-8 JSON 快照，包含 SQL、默认模式、表定义、统计信息和执行计划。快照格式版本为 1，可参考[完整示例](examples/snapshot.json)。
+`datagen` 离线读取文件。普通查询分析只需一份 SELECT 文件。生成与实际表结构匹配的测试行时，请提供 UTF-8 TOML 快照，包含 SQL、默认模式、表定义、统计信息和执行计划。可直接编辑[完整示例](examples/snapshot.toml)。
 
 ```sh
 datagen from-sql --sql-file query.sql                   # 分析 SQL 引用的表和条件
-datagen from-sql --snapshot snapshot.json                # 预览各表计划行数
-datagen from-sql --snapshot snapshot.json --rows -o rows.ndjson
+datagen from-sql --snapshot snapshot.toml                # 预览各表计划行数
+datagen from-sql --snapshot snapshot.toml --rows -o rows.ndjson
 ```
 
 `--rows` 按外键依赖顺序写出，每行是一个 JSON 对象，`table` 标明模式与表名，`values` 按快照中的列顺序排列，值为字符串或 null。默认每表最多生成 10,000 行，可用 `--max-rows` 和 `--scale` 调整。使用 `--fallback-rows` 可为缺少行数统计的表指定估计值。
 
-**双表复现**需要快照和分组计数。仓库附有可直接运行的[配置](examples/datagen.toml)、[快照](examples/snapshot.json)和[分组](examples/groups.json)。将三份文件放在同一目录，运行 `datagen capture` 即可得到 `case.json`。使用自己的输入时，可先运行 `datagen init` 生成配置。
+**双表复现**可以从一套可运行的示例开始。在空目录运行 `datagen init`，再运行 `datagen capture`，就会生成 `case.json`。换成自己的数据时，修改以下三个输入：
+
+| 文件 | 填写内容 |
+| --- | --- |
+| [datagen.toml](examples/datagen.toml) | 父子表、关联列、过滤列和输入路径 |
+| [snapshot.toml](examples/snapshot.toml) | 粘贴 SQL、DDL 和带表头的 CSV 执行计划，填写表行数及列信息 |
+| [groups.csv](examples/groups.csv) | 从数据库客户端导出四列分组计数，也可用表格软件编辑后保存为 UTF-8 CSV |
+
+已有 JSON 快照和分组文件仍可直接使用，在配置中填入对应路径即可。复现包和报告由程序生成。
 
 ## 从当前源码开始
 
@@ -45,7 +53,7 @@ datagen generate --table app.demo --rows 2 > sample.sql
 `generate` 和 `from-sql` 默认以 `info` 级别向标准错误输出带时间戳的阶段和耗时。用 `--log-level debug` 可查看长时间生成 SQL 时的行数进度，以及快照中每张表的计划行数。用 `2>` 可将日志单独保存。
 
 ```sh
-datagen from-sql --snapshot snapshot.json --log-level debug -o preview.json 2> datagen.log
+datagen from-sql --snapshot snapshot.toml --log-level debug -o preview.json 2> datagen.log
 ```
 
 也可用环境变量 `DATAGEN_LOG_LEVEL` 设置默认级别，命令行参数优先。支持 `off`、`error`、`warn`、`info`、`debug` 和 `trace`。使用 `off` 时，命令失败仍会给出诊断和非零退出码。
@@ -86,7 +94,7 @@ datagen completions powershell | Out-String | Invoke-Expression
 
 ```bat
 datagen.exe generate --table app.demo --rows 2 > "sample data.sql"
-datagen.exe from-sql --snapshot "snapshot.json" -o "preview.json"
+datagen.exe from-sql --snapshot "snapshot.toml" -o "preview.json"
 ```
 
 要作为本地插件运行，在仓库根目录执行 `cargo build --locked --release`、`dm install .\target\release\datagen.exe`，然后调用 `dm datagen --help`。
@@ -123,37 +131,39 @@ GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 
 
 `datagen repro` 首版适用于父表上两个类别列的等值过滤，以及单列主键到明细外键的一对多连接。父键必须唯一且非空，明细全部关联父记录。生产侧的配置和测试侧的布局按相同顺序列出对应索引。
 
-1. 在生产域内准备 `snapshot.json`，使用同一批数据的查询计划与统计，格式见[示例快照](examples/snapshot.json)。运行 `datagen init`，在配置的 `[layout]` 中填写父子表、关联列、两个过滤列和按角色排序的索引。已有 v1 快照可以继续使用。
+1. 在生产域内准备 `snapshot.toml`，使用同一批数据的查询计划与统计，格式见[示例快照](examples/snapshot.toml)。运行 `datagen init`，在配置的 `[layout]` 中填写父子表、关联列、两个过滤列和按角色排序的索引。已有 v1 快照可以继续使用。
 
-2. 准备 [groups.json](examples/groups.json)。如需分组查询，可运行 `datagen repro profile --layout datagen.toml -o profile.sql`，在自己的数据库客户端执行，给 `:a`、`:b` 绑定故障查询的两个等值过滤参数，并将结果导出为 JSON 对象数组。例如 `{"a":1,"b":1,"fanout":5,"parents":20}` 表示两个条件均命中的父记录有 20 条，每条关联 5 条明细。分组编号 0 表示 NULL，1 表示命中，其他编号区分非命中值。
+2. 准备 [groups.csv](examples/groups.csv)。如需分组查询，可运行 `datagen repro profile --layout datagen.toml -o profile.sql`，在自己的数据库客户端执行，给 `:a`、`:b` 绑定故障查询的两个等值过滤参数，并将结果导出为带表头 `a,b,fanout,parents` 的 UTF-8 CSV。例如数据行 `1,1,5,20` 表示两个条件均命中的父记录有 20 条，每条关联 5 条明细。分组编号 0 表示 NULL，1 表示命中，其他编号区分非命中值。
 
-   在配置所在目录执行 `datagen capture`。配置中的 `snapshot`、`groups`、`output` 和可选的 `incident_plan`、`runtime` 路径相对于配置文件解析。默认使用快照内的计划。已有 JSON 布局的用户也可直接使用 `datagen repro pack`。生成的复现包保留精确分组计数，出域前需审查。
+   在配置所在目录执行 `datagen capture`。配置中的 `snapshot`、`groups`、`output` 和可选的 `incident_plan`、`runtime` 路径相对于配置文件解析。历史计划可使用与快照中 `plan` 相同的 CSV 表头；运行指标 CSV 使用 `actual_rows,elapsed_us,spill_bytes`，未知值留空。默认使用快照内的计划。已有 JSON 布局的用户也可直接使用 `datagen repro pack`。生成的复现包保留精确分组计数，出域前需审查。
 
 3. 测试侧按经审查的结构建立空表和索引，核对 DM 构建、会话参数、数据类型及分区。脚本仅写布局中的五个列角色，键从 1 开始，类别写入合成整数或 NULL。目标列应能容纳这些数值，其他必填列需要默认值。当前按数值顺序验证编码，仅适合相应的数值型测试列。执行时在专用空库启用遇错即停；DM 收集统计可提交事务，失败重试前需重新准备空表。
 
-   测试侧的 `test-layout.json` 示例：
+   测试侧的 `test-layout.toml` 示例：
 
-   ```json
-   {
-     "parent": {"schema":"LAB","name":"ORDERS"},
-     "child": {"schema":"LAB","name":"ITEMS"},
-     "parent_id":"ID", "child_id":"ID", "foreign_key":"ORDER_ID",
-     "filter_a":"TENANT", "filter_b":"STATUS",
-     "indexes":["IX_TENANT_STATUS","IX_ORDER_ID"]
-   }
+   ```toml
+   [layout]
+   parent = { schema = "LAB", name = "ORDERS" }
+   child = { schema = "LAB", name = "ITEMS" }
+   parent_id = "ID"
+   child_id = "ID"
+   foreign_key = "ORDER_ID"
+   filter_a = "TENANT"
+   filter_b = "STATUS"
+   indexes = ["IX_TENANT_STATUS", "IX_ORDER_ID"]
    ```
 
    ```sh
-   datagen repro sql --case case.json --layout test-layout.json -o load.sql
-   datagen repro profile --layout test-layout.json -o verify-distribution.sql
+   datagen repro sql --case case.json --layout test-layout.toml -o load.sql
+   datagen repro profile --layout test-layout.toml -o verify-distribution.sql
    ```
 
    默认在装载完成后收集表级统计，然后仅对布局指定的关联列和过滤列逐列调用 `SP_COL_STAT_INIT`。可在 sql 命令加 `--stats-after 1000`，在前 1000 条父记录及其明细装入后收集一次，再装载剩余数据。该方式用于模拟旧统计，装载顺序由分组决定。测试期间控制自动统计刷新，并用快照回读检验。它不能自动还原历史采样结果或物理页布局。
 
-4. 在测试库执行 load.sql，用两个合成参数 `1` 执行 verify-distribution.sql 并导出 test-groups.json。将原查询和绑定参数在域内改写为经审查的测试等价版本，保持投影、谓词、索引与参数类型。按相同 JSON 快照格式提供测试查询的执行计划与统计。按需把测试运行指标传给 compare。
+4. 在测试库执行 load.sql，用两个合成参数 `1` 执行 verify-distribution.sql 并导出 test-groups.csv。将原查询和绑定参数在域内改写为经审查的测试等价版本，保持投影、谓词、索引与参数类型。按相同 TOML 快照格式提供测试查询的执行计划与统计。按需把测试运行指标传给 compare。
 
    ```sh
-   datagen repro compare --case case.json --layout test-layout.json --snapshot test-snapshot.json --groups test-groups.json -o comparison.json
+   datagen repro compare --case case.json --layout test-layout.toml --snapshot test-snapshot.toml --groups test-groups.csv -o comparison.json
    ```
 
 先看 `groups_equal` 判断组合分布是否一致，再看 `compared_stats_equal` 判断采集的统计是否一致。`operator_differences` 按节点位置列出计划差异；提供运行指标时，`baseline_runtime` 与 `target_runtime` 分别列出两侧实测值。
