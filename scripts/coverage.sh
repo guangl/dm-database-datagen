@@ -25,7 +25,8 @@ sh tests/platform/test-shell.sh "$binary"
 java_bin=${JAVA_HOME:+"${JAVA_HOME}/bin/"}
 mkdir -p "$run/classes" "$run/fixtures"
 jar="$PWD/jdbc/datagen-jdbc.jar"
-"${java_bin}javac" --release 8 -g -cp "$jar" -d "$run/classes" jdbc/src/main/java/datagen/*.java
+find jdbc/src/main/java -name '*.java' -print > "$run/java-sources"
+"${java_bin}javac" --release 8 -g -cp "$jar" -d "$run/classes" "@$run/java-sources"
 "${java_bin}javac" --release 8 -cp "$run/classes:$jar" -d "$run/fixtures" tests/fixtures/jdbc/FixtureDriver.java
 
 fetch_jacoco() {

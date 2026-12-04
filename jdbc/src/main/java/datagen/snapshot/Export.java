@@ -1,5 +1,7 @@
-package datagen;
+package datagen.snapshot;
 
+import datagen.query.QueryTables;
+import java.io.IOException;
 import java.math.BigInteger;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -19,7 +21,9 @@ import java.util.Set;
 /**
  * Captures the optimizer metadata and schema needed to generate data without a source connection.
  */
-final class Export {
+public final class Export {
+  private Export() {}
+
   private static final String COLUMNS =
       "SELECT c.COLUMN_NAME, c.DATA_TYPE, COALESCE(NULLIF(c.CHAR_LENGTH,0),c.DATA_LENGTH), "
           + "c.DATA_PRECISION,c.DATA_SCALE,c.NULLABLE, "
@@ -45,7 +49,9 @@ final class Export {
           + "WHERE k.OWNER=? AND k.TABLE_NAME=? AND k.CONSTRAINT_TYPE IN ('P','U','R') "
           + "ORDER BY k.CONSTRAINT_NAME,c.POSITION";
 
-  static Map<String, Object> capture(Connection db, String sql, Map<Name, List<String>> reproColumns) throws SQLException {
+  public static Map<String, Object> capture(Connection db, String sql, String layoutPath)
+      throws SQLException, IOException {
+    Map<Name, List<String>> reproColumns = ReproLayout.read(layoutPath);
     String schema = one(db, "SELECT SF_GET_SCHEMA_NAME_BY_ID(CURRENT_SCHID)").get(0);
     QueryTables query = QueryTables.parse(sql, schema);
     List<Name> roots = new ArrayList<>();

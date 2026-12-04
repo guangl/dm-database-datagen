@@ -1,4 +1,4 @@
-package datagen;
+package datagen.query;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,7 +26,7 @@ import net.sf.jsqlparser.statement.select.PlainSelect;
 import net.sf.jsqlparser.statement.select.Select;
 
 /** Finds base relations in a single DM query while retaining its source spelling for EXPLAIN. */
-final class QueryTables {
+public final class QueryTables {
   private final String schema;
   private final Set<List<String>> roots = new LinkedHashSet<>();
   private String executable;
@@ -39,17 +39,17 @@ final class QueryTables {
     return parse(sql, schema).names();
   }
 
-  List<String[]> names() {
+  public List<String[]> names() {
     List<String[]> result = new ArrayList<>();
     for (List<String> name : roots) result.add(name.toArray(new String[2]));
     return result;
   }
 
-  String executable() {
+  public String executable() {
     return executable;
   }
 
-  static QueryTables parse(String sql, String schema) {
+  public static QueryTables parse(String sql, String schema) {
     if (sql == null || sql.indexOf('\0') >= 0) throw new IllegalArgumentException("SQL 为空或包含空字符");
     try {
       CCJSqlParser parser = CCJSqlParserUtil.newParser(sql).withAllowComplexParsing(true);
