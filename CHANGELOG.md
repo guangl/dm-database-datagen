@@ -11,6 +11,15 @@
 - 新增 JDBC 快照工作流。可用 `datagen jdbc-jar -o datagen-jdbc.jar` 导出内嵌工具，在源库侧运行 `java -jar datagen-jdbc.jar export`，再用 `datagen from-sql --snapshot` 在另一台机器上预览或写入。
 - 当报告输出和输入快照指向同一文件时，`from-sql` 会在写入前报错，保留原始快照。此检查也适用于同一文件的不同路径。
 
+### JDBC 采集与权限
+
+- 源端通过 `DBMS_METADATA.GET_DDL` 读取表和独立索引定义，通过 `DBMS_STATS` 的统计展示接口读取已有统计。测试端同样使用 `GET_DDL` 核对已有对象。跨模式采集时，表上的 `SELECT` 权限可能不足以读取 DDL。[源端和目的端权限清单](README.md#源端和目的端需要什么权限)
+
+### 双表查询复现
+
+- 新增 `datagen repro profile/pack/sql/compare`，支持父表两个等值条件与明细表单列外键连接的查询。可在生产域内按过滤值和明细数采集分组，在独立测试库生成合成数据，再比较分布、统计与执行计划。
+- JDBC 导出新增 `--repro-layout`，将列统计采集限定在关联列和过滤列。新生成的复现包为 v2，装载和比较仍支持 v1。复现包保留精确分组计数，分享前需审查。[双表复现指南](README.md#生产数据留在域内的双表查询复现)
+
 ### 命令行与分发
 
 - `generate` 和 `from-sql` 支持用 `--log-level` 或 `DATAGEN_LOG_LEVEL` 调节标准错误日志。SQL 和测试行分批异步写出，长时间等待 JDBC 时会定时报告进度。

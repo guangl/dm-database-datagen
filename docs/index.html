@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="datagen 达梦数据库测试数据生成工具的安装、dameng-cli 插件与 Linux Shell 使用说明。">
+  <meta name="description" content="datagen 达梦数据库测试数据生成工具的安装、JDBC 快照、数据库权限与双表查询复现指南。">
   <title>datagen · 达梦数据库测试数据生成工具</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -17,6 +17,8 @@
       <a href="#install">安装</a>
       <a href="#windows">Windows 终端</a>
       <a href="#usage">查询与输出</a>
+      <a href="#permissions">数据库权限</a>
+      <a href="#repro">双表查询复现</a>
       <a href="#plugin">dameng-cli 插件</a>
       <a href="#shell">Shell 补全</a>
       <a href="#releases">发布与校验</a>
@@ -57,10 +59,32 @@ datagen generate --rows 2 -o "sample data.sql"</code></pre>
         <pre><code>datagen jdbc-jar -o datagen-jdbc.jar
 java -jar datagen-jdbc.jar export --sql-file query.sql --out snapshot.json
 datagen from-sql --snapshot snapshot.json -o preview.json</code></pre>
-        <p>在测试环境设置对应的 <code>DM_TARGET_JDBC_URL</code>、<code>DM_TARGET_JDBC_USER</code> 和 <code>DM_TARGET_JDBC_PASSWORD</code> 后，可用快照生成数据。两库均可访问时也可直接传入 SQL 文件，由 Rust 自动调用 JAR。</p>
+        <p>原始快照含 SQL、DDL 和统计端点，可能包含业务原值。生产数据须留在域内时，请使用<a href="#repro">双表查询复现流程</a>。在允许使用原始快照的测试环境设置对应的 <code>DM_TARGET_JDBC_URL</code>、<code>DM_TARGET_JDBC_USER</code> 和 <code>DM_TARGET_JDBC_PASSWORD</code> 后，可用快照生成数据。两库均可访问时也可直接传入 SQL 文件，由 Rust 自动调用 JAR。</p>
         <pre><code>datagen from-sql --snapshot snapshot.json --scale 0.1 --apply -o result.json</code></pre>
         <p>离线生成两列测试记录时，可以直接将 SQL 写入文件。</p>
         <pre><code>datagen generate --table app.demo --rows 2 &gt; sample.sql</code></pre>
+      </section>
+      <section id="permissions">
+        <h2>数据库权限</h2>
+        <p>离线预览已有快照无需数据库账号。在线导出时，源端账号需要能查询涉及的基表及外键父表、读取目录视图并执行 <code>EXPLAIN FOR</code>。JDBC 通过 <code>DBMS_METADATA.GET_DDL</code> 读取表和独立索引定义，通过 <code>DBMS_STATS</code> 读取已有统计。跨模式采集前，请用实际账号验证能否取得 DDL。</p>
+        <p>用快照执行 <code>from-sql --apply</code> 时只连接测试库。账号需要能核对空表定义、锁表、查询和插入数据，提交后还需收集统计并解释查询。自动补建对象所需权限取决于缺少的模式、表和索引。<a href="https://github.com/guangl/dm-database-datagen#源端和目的端需要什么权限">按场景查看权限和目录视图清单</a></p>
+      </section>
+      <section id="repro">
+        <h2>双表查询复现</h2>
+        <p>当查询在父表上有两个等值过滤条件，并通过单列主外键连接明细表时，可以在测试库重建两个条件的组合分布，以及每组父记录关联的明细行数。两侧各准备一份布局文件，按同一顺序列出对应索引。<a href="https://github.com/guangl/dm-database-datagen#生产数据留在域内的双表查询复现">布局 JSON 示例与完整步骤</a></p>
+        <h3>生产域内采集和打包</h3>
+        <pre><code>java -jar datagen-jdbc.jar export --sql-file query.sql --repro-layout private-layout.json --out private-snapshot.json
+datagen repro profile --layout private-layout.json -o profile.sql</code></pre>
+        <p>在源端执行 <code>profile.sql</code>，将故障查询的两个过滤值绑定到 <code>:a</code> 和 <code>:b</code>，把结果保存为 JSON 对象数组 <code>groups.json</code>，再打包。</p>
+        <pre><code>datagen repro pack --layout private-layout.json --snapshot private-snapshot.json --groups groups.json -o case.json</code></pre>
+        <p>原始快照、SQL 和生产布局留在域内。复现包仍保留精确的小分组计数和热点频次，审查通过后再将 <code>case.json</code> 交给测试侧。</p>
+        <h3>测试侧装载和比较</h3>
+        <p>在专用测试库准备空表和索引，确保布局中的键和类别列能容纳合成整数。生成并依次执行以下两个 SQL 文件，执行分布查询时将两项参数都绑定为 <code>1</code>。</p>
+        <pre><code>datagen repro sql --case case.json --layout test-layout.json -o load.sql
+datagen repro profile --layout test-layout.json -o verify-distribution.sql</code></pre>
+        <p>将分布查询结果保存为 <code>test-groups.json</code>。用测试侧等价查询和布局采集快照后，可比较组合分布、指定统计字段和计划节点。</p>
+        <pre><code>java -jar datagen-jdbc.jar export --sql-file test-query.sql --repro-layout test-layout.json --out test-snapshot.json
+datagen repro compare --case case.json --layout test-layout.json --snapshot test-snapshot.json --groups test-groups.json -o comparison.json</code></pre>
       </section>
       <section id="plugin">
         <h2>dameng-cli 插件</h2>
