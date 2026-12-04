@@ -1,8 +1,8 @@
 mod domain;
 mod histogram;
 
-use crate::model::Table;
 use crate::query::{Analysis, ColumnRef};
+use crate::snapshot::model::Table;
 use anyhow::{Context, Result, bail, ensure};
 use domain::Domain;
 use std::collections::HashMap;

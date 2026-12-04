@@ -19,14 +19,14 @@ eval "$env_setup"
 cargo test --locked
 cargo build --locked
 binary="$CARGO_TARGET_DIR/debug/datagen"
-python3 tests/repro_roundtrip.py "$binary"
-sh scripts/test-shell.sh "$binary"
+python3 tests/repro/roundtrip.py "$binary"
+sh tests/platform/test-shell.sh "$binary"
 
 java_bin=${JAVA_HOME:+"${JAVA_HOME}/bin/"}
 mkdir -p "$run/classes" "$run/fixtures"
 jar="$PWD/jdbc/datagen-jdbc.jar"
 "${java_bin}javac" --release 8 -g -cp "$jar" -d "$run/classes" jdbc/src/main/java/datagen/*.java
-"${java_bin}javac" --release 8 -cp "$run/classes:$jar" -d "$run/fixtures" tests/jdbc/*.java
+"${java_bin}javac" --release 8 -cp "$run/classes:$jar" -d "$run/fixtures" tests/fixtures/jdbc/FixtureDriver.java
 
 fetch_jacoco() {
   local id=$1 classifier=$2 hash=$3 file="$out/tools/$1.jar"
@@ -39,7 +39,7 @@ fetch_jacoco() {
 fetch_jacoco agent runtime 3fb76eea65f81bd9415202bab34b6571728841dff1ab8e6bbe81adc2e299face
 fetch_jacoco cli nodeps 811c7f8c6b358c5d68a8973cfa867f6892be7a671b697a4b13c4b447e6daf75c
 java=$(command -v "${java_bin}java")
-python3 tests/jdbc_contract.py "$binary" "$java" "$run/classes" "$run/fixtures" "$jar" "$out/tools/agent.jar" "$run/java.exec"
+python3 tests/jdbc/contract.py "$binary" "$java" "$run/classes" "$run/fixtures" "$jar" "$out/tools/agent.jar" "$run/java.exec"
 "$java" -jar "$out/tools/cli.jar" report "$run/java.exec" --classfiles "$run/classes" --xml "$out/java.xml"
 cargo llvm-cov report --lcov --output-path "$out/rust.info"
 python3 scripts/check-coverage.py "$out/rust.info" "$out/java.xml"

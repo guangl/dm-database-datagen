@@ -1,7 +1,7 @@
 //! Restricted two-table reproduction workflow. Only typed counts and enumerated
 //! plan fields cross the boundary. Names are supplied separately at each site.
 use crate::{
-    model::{TableName, quote},
+    snapshot::model::{TableName, quote},
     snapshot::{ExecutionPlan, FORMAT_VERSION, Snapshot},
 };
 use anyhow::{Context, Result, ensure};

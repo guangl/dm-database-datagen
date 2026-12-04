@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use tokio::{fs::File, io::AsyncWriteExt, process::Command};
 
 use crate::{
-    model::Table,
+    snapshot::model::Table,
     snapshot::{ExecutionPlan, FORMAT_VERSION, Snapshot, read_json},
     synthesize::Generator,
 };

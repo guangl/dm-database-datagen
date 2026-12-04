@@ -48,7 +48,7 @@ fn live(case: &str) -> Result<()> {
         .arg(&jar)
         .arg("-d")
         .arg(work.path())
-        .arg(root.join("tests/fixtures/JdbcLive.java"))
+        .arg(root.join("tests/fixtures/jdbc/JdbcLive.java"))
         .status()?;
     ensure!(javac.success(), "compile JDBC test fixture");
     let cp: OsString = env::join_paths([work.path(), &jar])?;

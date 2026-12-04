@@ -1,7 +1,7 @@
 use anyhow::{Result, bail, ensure};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
-use crate::model::Column;
+use crate::snapshot::model::Column;
 
 #[derive(Clone, Debug)]
 pub(super) enum Domain {

@@ -7,10 +7,10 @@ use tokio::io::AsyncReadExt;
 
 use crate::{
     jdbc::Bridge,
-    model::{Table, TableName},
     query::Analysis,
+    query::input::decode_sql,
+    snapshot::model::{Table, TableName},
     snapshot::{ExecutionPlan, Snapshot},
-    sql_input::decode_sql,
     synthesize::Generator,
 };
 

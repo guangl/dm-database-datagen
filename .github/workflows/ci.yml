@@ -74,7 +74,7 @@ jobs:
       - name: Check formatting, lints and crate packaging
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
-          shellcheck docs/install.sh scripts/test-install.sh scripts/test-shell.sh
+          shellcheck docs/install.sh tests/platform/test-install.sh tests/platform/test-shell.sh
           cargo fmt --all -- --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo package --locked
@@ -85,24 +85,24 @@ jobs:
           "target/$TARGET/release/datagen$EXT" --dameng-plugin-info
       - name: Test Linux shell usage
         if: runner.os == 'Linux'
-        run: sh scripts/test-shell.sh "target/$TARGET/release/datagen"
+        run: sh tests/platform/test-shell.sh "target/$TARGET/release/datagen"
       - name: Test Windows PowerShell 5.1 and cmd.exe
         if: runner.os == 'Windows'
         shell: powershell
         run: |
           $binary = "target/$env:TARGET/release/datagen.exe"
-          ./scripts/test-windows.ps1 -BinaryPath $binary
-          ./scripts/test-install.ps1 -BinaryPath $binary -Target $env:TARGET
+          ./tests/platform/test-windows.ps1 -BinaryPath $binary
+          ./tests/platform/test-install.ps1 -BinaryPath $binary -Target $env:TARGET
       - name: Test PowerShell 7 on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $binary = "target/$env:TARGET/release/datagen.exe"
-          ./scripts/test-windows.ps1 -BinaryPath $binary
-          ./scripts/test-install.ps1 -BinaryPath $binary -Target $env:TARGET
+          ./tests/platform/test-windows.ps1 -BinaryPath $binary
+          ./tests/platform/test-install.ps1 -BinaryPath $binary -Target $env:TARGET
       - name: Test the Linux release installer offline
         if: runner.os == 'Linux'
-        run: sh scripts/test-install.sh "target/$TARGET/release/datagen" "$TARGET"
+        run: sh tests/platform/test-install.sh "target/$TARGET/release/datagen" "$TARGET"
       - name: Install and run the plugin with dameng-cli v0.2.3
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |

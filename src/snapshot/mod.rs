@@ -1,3 +1,5 @@
+pub(crate) mod model;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
@@ -8,10 +10,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{
-    model::{Table, TableName},
-    query::{self, Analysis},
-};
+use crate::query::{self, Analysis};
+use model::{Table, TableName};
 
 pub const FORMAT_VERSION: u32 = 1;
 
