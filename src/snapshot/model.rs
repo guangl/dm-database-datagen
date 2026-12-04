@@ -24,9 +24,13 @@ pub struct Table {
     pub rows: Option<u64>,
     pub blocks: Option<u64>,
     pub columns: Vec<Column>,
+    #[serde(default)]
     pub indexes: Vec<Index>,
+    #[serde(default)]
     pub primary_key: Vec<String>,
+    #[serde(default)]
     pub unique_keys: Vec<Vec<String>>,
+    #[serde(default)]
     pub foreign_keys: Vec<ForeignKey>,
 }
 
@@ -44,7 +48,9 @@ pub struct Column {
     pub precision: Option<u32>,
     pub scale: Option<i32>,
     pub nullable: bool,
+    #[serde(default)]
     pub identity: bool,
+    #[serde(default)]
     pub virtual_column: bool,
     pub sample_rows: Option<u64>,
     pub sample_nulls: Option<u64>,
@@ -53,6 +59,7 @@ pub struct Column {
     pub nulls: Option<u64>,
     pub low: Option<String>,
     pub high: Option<String>,
+    #[serde(default)]
     pub histogram: Vec<Bucket>,
 }
 

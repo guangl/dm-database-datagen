@@ -1,0 +1,16 @@
+# 输入文件与输出文件的相对路径以本配置所在目录为准。
+snapshot = "snapshot.toml"
+groups = "groups.csv"
+output = "case.json"
+# incident_plan = "incident-plan.csv"
+# runtime = "metrics.csv"
+
+[layout]
+parent = { schema = "APP", name = "ORDERS" }
+child = { schema = "APP", name = "ITEMS" }
+parent_id = "ID"
+child_id = "ID"
+foreign_key = "ORDER_ID"
+filter_a = "TENANT"
+filter_b = "STATUS"
+indexes = []

@@ -1,5 +1,5 @@
 name: 问题报告
-description: 报告安装、命令行、数据生成或 JDBC 操作中的故障
+description: 报告安装、命令行、数据生成或文件输入中的故障
 body:
   - type: input
     id: environment
@@ -13,7 +13,7 @@ body:
     id: reproduce
     attributes:
       label: 复现步骤
-      description: 请给出安装方式、可以复现的命令和最小示例输入。涉及 JDBC 或 dm 插件时，附上 Java、达梦数据库或 dm 的相关版本。
+      description: 请给出安装方式、可以复现的命令和最小示例输入。涉及 dm 插件时，附上 dm 的版本。
     validations:
       required: true
   - type: textarea

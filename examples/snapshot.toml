@@ -1,0 +1,38 @@
+# 把实际的 SELECT、执行计划和表定义粘贴到这里。
+schema = "APP"
+source = "example"
+sql = """
+SELECT o.ID, i.ID
+FROM APP.ORDERS o JOIN APP.ITEMS i ON i.ORDER_ID = o.ID
+WHERE o.TENANT = 42 AND o.STATUS = 1
+"""
+
+# 可粘贴数据库客户端导出的带表头 CSV，空单元格表示未知。
+plan = """
+LEVEL_ID,OPERATION,TAB_NAME,IDX_NAME,SCAN_TYPE,ROW_NUMS
+0,HASH2 INNER JOIN,,,,2
+1,CSCN2,ORDERS,,,1
+1,CSCN2,ITEMS,,,2
+"""
+
+[[tables]]
+name = { schema = "APP", name = "ORDERS" }
+ddl = "CREATE TABLE APP.ORDERS (ID INT NOT NULL, TENANT INT NOT NULL, STATUS INT NOT NULL, PRIMARY KEY (ID))"
+rows = 1
+primary_key = ["ID"]
+columns = [
+  { name = "ID", data_type = "INT", nullable = false },
+  { name = "TENANT", data_type = "INT", nullable = false },
+  { name = "STATUS", data_type = "INT", nullable = false },
+]
+
+[[tables]]
+name = { schema = "APP", name = "ITEMS" }
+ddl = "CREATE TABLE APP.ITEMS (ID INT NOT NULL, ORDER_ID INT NOT NULL, PRIMARY KEY (ID), FOREIGN KEY (ORDER_ID) REFERENCES APP.ORDERS(ID))"
+rows = 2
+primary_key = ["ID"]
+foreign_keys = [{ columns = ["ORDER_ID"], parent = { schema = "APP", name = "ORDERS" }, parent_columns = ["ID"] }]
+columns = [
+  { name = "ID", data_type = "INT", nullable = false },
+  { name = "ORDER_ID", data_type = "INT", nullable = false },
+]

@@ -1,15 +1,17 @@
 //! Restricted two-table reproduction workflow. Only typed counts and enumerated
 //! plan fields cross the boundary. Names are supplied separately at each site.
+pub(super) mod config;
+
+use crate::snapshot::files::{extension, json as read, records};
 use crate::{
     snapshot::model::{TableName, quote},
     snapshot::{ExecutionPlan, FORMAT_VERSION, Snapshot},
 };
 use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use std::{
-    fs::File,
-    io::{BufReader, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -59,12 +61,7 @@ pub enum Action {
         groups: PathBuf,
     },
 }
-fn read<T: DeserializeOwned>(p: &Path) -> Result<T> {
-    serde_json::from_reader(BufReader::new(File::open(p)?))
-        .with_context(|| format!("读取 {} 失败", p.display()))
-}
-
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Layout {
     parent: TableName,
@@ -89,6 +86,10 @@ struct Group {
     fanout: u64,
     #[serde(alias = "PARENTS")]
     parents: u64,
+}
+
+fn read_groups(path: &Path) -> Result<Vec<Group>> {
+    records(path, &["a", "b", "fanout", "parents"])
 }
 
 fn groups(mut rows: Vec<Group>) -> Result<Vec<Group>> {
@@ -119,7 +120,23 @@ fn groups(mut rows: Vec<Group>) -> Result<Vec<Group>> {
 
 impl Layout {
     fn read(path: &Path) -> Result<Self> {
-        let l: Self = read(path)?;
+        let layout: Self = if extension(path, "toml") {
+            #[derive(Deserialize)]
+            struct LayoutFile {
+                layout: Layout,
+            }
+            let file: LayoutFile = toml::from_str(&std::fs::read_to_string(path)?)
+                .map_err(|_| anyhow::anyhow!("{} 中的 [layout] 配置无效", path.display()))?;
+            file.layout
+        } else {
+            read(path)?
+        };
+        layout.validate()?;
+        Ok(layout)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let l = self;
         ensure!(
             l.parent.name != l.child.name
                 && l.filter_a != l.filter_b
@@ -136,34 +153,23 @@ impl Layout {
                 == l.indexes.len(),
             "重复索引角色"
         );
-        Ok(l)
+        Ok(())
     }
 
     fn profile(&self, out: &mut dyn Write) -> Result<()> {
         let rank = |col: &str, bind: &str| {
-            let column = format!("p.{}", quote(col));
-            let flag = format!(
-                "CASE WHEN {column} IS NULL THEN 0 WHEN {column} = :{bind} THEN 1 ELSE 2 END"
-            );
-            format!(
-                "CASE ({flag}) WHEN 0 THEN 0 WHEN 1 THEN 1 ELSE 1+DENSE_RANK() OVER(PARTITION BY ({flag}) ORDER BY {column}) END"
-            )
+            format!(include_str!("repro/profile-rank.sql"), quote(col), bind)
         };
-        writeln!(
-            out,
-            "SELECT a,b,fanout,COUNT(*) AS parents FROM (SELECT {} AS a, {} AS b, COALESCE(c.n,0) AS fanout FROM {} p LEFT JOIN (SELECT {} AS k,COUNT(*) AS n FROM {} GROUP BY {}) c ON c.k=p.{}) g GROUP BY a,b,fanout UNION ALL SELECT 0,0,0,-1 FROM DUAL WHERE EXISTS (SELECT 1 FROM {} d WHERE NOT EXISTS (SELECT 1 FROM {} p WHERE p.{}=d.{})) ORDER BY 1,2,3;",
-            rank(&self.filter_a, "a"),
-            rank(&self.filter_b, "b"),
+        let query = format!(
+            include_str!("repro/profile.sql"),
+            rank(&self.filter_a, ":a"),
+            rank(&self.filter_b, ":b"),
             self.parent,
             quote(&self.foreign_key),
             self.child,
-            quote(&self.foreign_key),
-            quote(&self.parent_id),
-            self.child,
-            self.parent,
-            quote(&self.parent_id),
-            quote(&self.foreign_key)
-        )?;
+            quote(&self.parent_id)
+        );
+        writeln!(out, "{};", query.trim_end())?;
         Ok(())
     }
     fn stat_columns(&self) -> [(&TableName, Vec<&String>); 2] {
@@ -390,7 +396,7 @@ struct RuntimeNode {
 
 fn runtime(path: Option<PathBuf>, n: usize) -> Result<Option<Vec<RuntimeNode>>> {
     let Some(p) = path else { return Ok(None) };
-    let rows: Vec<RuntimeNode> = read(&p)?;
+    let rows: Vec<RuntimeNode> = records(&p, &["actual_rows", "elapsed_us", "spill_bytes"])?;
     ensure!(rows.len() == n, "实测指标与计划节点数不同");
     Ok(Some(rows))
 }
@@ -444,12 +450,43 @@ fn stats(s: &Snapshot, l: &Layout) -> Result<Vec<TableStats>> {
         .collect()
 }
 
+#[derive(Deserialize)]
+struct CaptureData {
+    snapshot: Snapshot,
+    groups: Vec<Group>,
+}
+
+fn pack(
+    data: CaptureData,
+    layout: &Layout,
+    incident_plan: Option<PathBuf>,
+    metrics: Option<PathBuf>,
+) -> Result<Case> {
+    let historical = incident_plan.is_some();
+    let plan = incident_plan.map(|p| ExecutionPlan::read(&p)).transpose()?;
+    let plan = nodes(plan.as_ref().unwrap_or(&data.snapshot.source_plan), layout)?;
+    Ok(Case {
+        runtime: runtime(metrics, plan.len())?,
+        version: 2,
+        incident_plan: historical,
+        groups: groups(data.groups)?,
+        stats: stats(&data.snapshot, layout)?,
+        plan,
+    })
+}
+
 impl Action {
     pub fn check_output(&self, path: &Path) -> Result<()> {
-        if !path.try_exists()? {
-            return Ok(());
+        if path.try_exists()? {
+            for input in self.inputs() {
+                ensure!(!same_file::is_same_file(input, path)?, "输出不能覆盖输入");
+            }
         }
-        let files = match self {
+        Ok(())
+    }
+
+    fn inputs(&self) -> Vec<&PathBuf> {
+        match self {
             Self::Profile { layout } => vec![layout],
             Self::Pack {
                 snapshot,
@@ -473,14 +510,10 @@ impl Action {
                 .into_iter()
                 .chain(runtime.iter())
                 .collect(),
-        };
-        for f in files {
-            ensure!(!same_file::is_same_file(f, path)?, "输出不能覆盖输入")
         }
-        Ok(())
     }
 
-    pub fn run(self, out: &mut dyn Write) -> Result<()> {
+    pub(super) fn run(self, out: &mut dyn Write) -> Result<()> {
         match self {
             Self::Profile { layout } => Layout::read(&layout)?.profile(out)?,
             Self::Pack {
@@ -490,19 +523,11 @@ impl Action {
                 incident_plan,
                 runtime: metrics,
             } => {
-                let s: Snapshot = read(&snapshot)?;
-                let l = Layout::read(&layout)?;
-                let historical = incident_plan.is_some();
-                let plan = incident_plan.map(|p| read(&p)).transpose()?;
-                let plan = nodes(plan.as_ref().unwrap_or(&s.source_plan), &l)?;
-                let case = Case {
-                    runtime: runtime(metrics, plan.len())?,
-                    version: 2,
-                    incident_plan: historical,
-                    groups: groups(read(&input)?)?,
-                    stats: stats(&s, &l)?,
-                    plan,
+                let data = CaptureData {
+                    snapshot: Snapshot::from_file(&snapshot)?,
+                    groups: read_groups(&input)?,
                 };
+                let case = pack(data, &Layout::read(&layout)?, incident_plan, metrics)?;
                 serde_json::to_writer_pretty(out, &case)?;
             }
             Self::Sql {
@@ -529,14 +554,14 @@ impl Action {
                 }
                 ensure!(matches!(c.version, 1 | 2), "不支持的复现包版本");
                 let l = Layout::read(&layout)?;
-                let s: Snapshot = read(&snapshot)?;
+                let s = Snapshot::from_file(&snapshot)?;
                 let target = nodes(&s.source_plan, &l)?;
                 let target_runtime = runtime(metrics, target.len())?;
                 let differences:Vec<_>=(0..target.len().max(c.plan.len())).filter(|&i|c.plan.get(i)!=target.get(i)).map(|i|serde_json::json!({"position":i,"baseline":c.plan.get(i),"target":target.get(i)})).collect();
                 let measured = stats(&s, &l)?;
                 serde_json::to_writer_pretty(
                     out,
-                    &serde_json::json!({"incident_plan":c.incident_plan,"baseline_runtime":c.runtime,"target_runtime":target_runtime,"operator_differences":differences,"compared_stats_equal":measured==c.stats,"baseline_stats":c.stats,"target_stats":measured,"groups_equal":groups(read(&input)?)?==groups(c.groups)?}),
+                    &serde_json::json!({"incident_plan":c.incident_plan,"baseline_runtime":c.runtime,"target_runtime":target_runtime,"operator_differences":differences,"compared_stats_equal":measured==c.stats,"baseline_stats":c.stats,"target_stats":measured,"groups_equal":groups(read_groups(&input)?)?==groups(c.groups)?}),
                 )?;
             }
         }

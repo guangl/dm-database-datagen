@@ -11,8 +11,8 @@ readme = "README.md"
 keywords = ["dameng", "dm-database", "datagen", "sql", "cli"]
 categories = ["command-line-utilities", "database"]
 include = [
-    "/src/**", "/tests/**", "!/tests/platform/**", "/jdbc/src/**", "/jdbc/build.py", "/jdbc/datagen-jdbc.jar",
-    "/jdbc/THIRD-PARTY.txt", "/Cargo.lock", "/README.md", "/LICENSE",
+    "/examples/**", "/src/**", "/tests/**", "!/tests/platform/**",
+    "/Cargo.lock", "/README.md", "/LICENSE",
     "/CHANGELOG.md", "/CONTRIBUTING.md", "/SECURITY.md", "/CODE_OF_CONDUCT.md",
 ]
 
@@ -21,6 +21,7 @@ name = "datagen"
 path = "src/main.rs"
 
 [dependencies]
+csv = "1.4"
 same-file = "1.0"
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
@@ -33,4 +34,4 @@ sqlparser = { version = "=0.64.0", features = ["visitor"] }
 tempfile = "3"
 env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
 log = "0.4"
-tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "process", "rt", "time"] }
+tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "rt"] }

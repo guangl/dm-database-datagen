@@ -1,7 +1,6 @@
-"""Enforce independent exact line-coverage thresholds for production Rust and Java."""
+"""Enforce the line coverage threshold for production Rust."""
 from pathlib import Path
 import sys
-import xml.etree.ElementTree as ET
 
 src = Path("src").resolve()
 files = {}
@@ -18,23 +17,7 @@ for record in Path(sys.argv[1]).read_text().split("end_of_record"):
 missing = set(src.rglob("*.rs")) - set(src.rglob("tests.rs")) - files.keys()
 if missing:
     sys.exit(f"Missing Rust coverage for {missing}")
-report = ET.parse(sys.argv[2])
-java_root = Path("jdbc/src/main/java")
-java_sources = {p.relative_to(java_root).as_posix() for p in java_root.rglob("*.java")}
-reported_sources = {
-    f"{package.attrib['name']}/{source.attrib['name']}"
-    for package in report.findall("package")
-    for source in package.findall("sourcefile")
-}
-if java_sources != reported_sources:
-    sys.exit("Missing Java source coverage")
-counter = report.find("counter[@type='LINE']")
-covered, missed = int(counter.get("covered")), int(counter.get("missed"))
-passed = True
-for language, hits, total in [
-    ("Rust", sum(h for h, _ in files.values()), sum(n for _, n in files.values())),
-    ("Java JDBC", covered, covered + missed),
-]:
-    print(f"{language}: {hits}/{total} lines ({100 * hits / total:.2f}%)")
-    passed &= hits * 100 >= total * 95
-sys.exit(0 if passed else "Each language must cover at least 95% of production lines")
+hits = sum(h for h, _ in files.values())
+total = sum(n for _, n in files.values())
+print(f"Rust: {hits}/{total} lines ({100 * hits / total:.2f}%)")
+sys.exit(0 if hits * 100 >= total * 95 else "Rust coverage must reach 95%")

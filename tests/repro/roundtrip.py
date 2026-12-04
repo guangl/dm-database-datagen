@@ -16,6 +16,64 @@ def run(*args):
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
+    subprocess.run([BIN, "init"], cwd=root, check=True)
+    config = root / "datagen.toml"
+    initial = config.read_bytes()
+    assert subprocess.run([BIN, "init"], cwd=root, capture_output=True).returncode
+    assert config.read_bytes() == initial
+    subprocess.run([BIN, "capture"], cwd=root, check=True)
+    new_case = (root / "case.json").read_bytes()
+    load = root / "load.sql"
+    run("sql", "--case", root / "case.json", "--layout", config, "-o", load)
+    inserts = [line for line in load.read_text().splitlines() if line.startswith("INSERT")]
+    assert inserts == [
+        'INSERT INTO "APP"."ORDERS" ("ID","TENANT","STATUS") VALUES (1,1,1);',
+        'INSERT INTO "APP"."ITEMS" ("ID","ORDER_ID") VALUES (1,1);',
+        'INSERT INTO "APP"."ITEMS" ("ID","ORDER_ID") VALUES (2,1);',
+    ]
+    snapshot_toml = root / "snapshot.toml"
+    groups_csv = root / "groups.csv"
+    file_args = ["--layout", config, "--groups", groups_csv, "--snapshot", snapshot_toml]
+    assert json.loads(run("compare", *file_args, "--case", root / "case.json"))["groups_equal"]
+    groups_csv.write_text('\ufeff"PARENTS",B,FANOUT,A\r\n1,1,2,1\r\n', encoding="utf-8")
+    assert run("pack", *file_args).encode() == new_case
+    groups_csv.write_text("a,b,fanout,parents\n")
+    assert json.loads(run("pack", *file_args))["groups"] == []
+    for bad in ["a,b,fanout,a\n", "a,b,fanout,parents\n1,1,-1,2\n", "a,b,fanout,parents\n1,1,2\n"]:
+        groups_csv.write_text(bad)
+        failure = subprocess.run([BIN, "capture"], cwd=root, capture_output=True)
+        assert failure.returncode and b"groups.csv" in failure.stderr and (root / "case.json").read_bytes() == new_case
+    groups_csv.write_text("a,b,fanout,parents\n1,1,2,1\n")
+    plan_csv = root / "plan.csv"
+    plan_csv.write_text('LEVEL_ID,OPERATION,TAB_NAME,IDX_NAME,SCAN_TYPE,ROW_NUMS\n0,CSCN2,ORDERS,,,1\n')
+    metrics_csv = root / "metrics.csv"
+    metrics_csv.write_text('actual_rows,elapsed_us,spill_bytes\n1,20,\n')
+    historical = json.loads(run("pack", *file_args, "--incident-plan", plan_csv, "--runtime", metrics_csv))
+    assert historical["incident_plan"] and historical["runtime"] == [{"actual_rows":1,"elapsed_us":20,"spill_bytes":None}]
+    examples = FIXTURE.parents[2] / "examples"
+    for filename in ["snapshot.json", "groups.json"]:
+        (root / filename).write_bytes((examples / filename).read_bytes())
+    subprocess.run([BIN, "capture"], cwd=root, check=True)
+    sample = root / "case.json"
+    expected = run("pack", "--layout", config, "--groups", root / "groups.json", "--snapshot", root / "snapshot.json")
+    assert sample.read_bytes() == new_case == expected.encode()
+    for fmt in ["toml","json"]:
+        preview = subprocess.check_output([BIN,"from-sql","--snapshot",root / ("snapshot."+fmt)])
+        rows = subprocess.check_output([BIN,"from-sql","--rows","--snapshot",root / ("snapshot."+fmt)])
+        preview = json.loads(preview)
+        del preview["query"]["sql"]  # The TOML example formats the query across several lines.
+        if fmt == "toml":
+            new_preview, new_rows = preview, rows
+        else:
+            assert preview == new_preview and rows == new_rows
+    for protected in [config, snapshot_toml, groups_csv]:
+        assert subprocess.run([BIN, "capture", "-c", config, "-o", protected], capture_output=True).returncode
+    assert "DENSE_RANK" in run("profile", "--layout", config)
+    config.write_text('[source]\npassword = "obsolete-password"')
+    obsolete = subprocess.run([BIN, "capture"], cwd=root, capture_output=True, text=True)
+    assert obsolete.returncode and "配置无效" in obsolete.stderr and "obsolete-password" not in obsolete.stderr
+    assert sample.read_text() == expected
+    config.write_bytes(initial)
     layout = {
         "parent": {"schema": "main", "name": "P"},
         "child": {"schema": "main", "name": "C"},

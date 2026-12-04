@@ -4,11 +4,45 @@
 
 [使用文档](https://guangl.github.io/dm-database-datagen/) · [GitHub Actions](https://github.com/guangl/dm-database-datagen/actions/workflows/ci.yml) · [GitHub Releases](https://github.com/guangl/dm-database-datagen/releases) · [crates.io](https://crates.io/crates/dm-database-datagen) · [Apache-2.0 许可证](LICENSE)
 
-[更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [社区行为准则](CODE_OF_CONDUCT.md) · [JDBC 第三方声明](jdbc/THIRD-PARTY.txt)
+[更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [社区行为准则](CODE_OF_CONDUCT.md)
+
+## 先跑一个订单 Demo
+
+安装 datagen 后，在空目录运行：
+
+```sh
+datagen init
+datagen capture
+datagen repro sql --case case.json --layout datagen.toml -o load.sql
+```
+
+打开 `load.sql`，会看到一笔订单和两条引用该订单的明细，共三条 INSERT。三个输入文件由第一条命令生成。分组计数的含义和预期 SQL 见[完整 Demo](examples/README.md)。
+
+## 从文件开始
+
+`datagen` 离线读取文件。普通查询分析只需一份 SELECT 文件。生成与实际表结构匹配的测试行时，请提供 UTF-8 TOML 快照，包含 SQL、默认模式、表定义、统计信息和执行计划。可直接编辑[完整示例](examples/snapshot.toml)。
+
+```sh
+datagen from-sql --sql-file query.sql                   # 分析 SQL 引用的表和条件
+datagen from-sql --snapshot snapshot.toml                # 预览各表计划行数
+datagen from-sql --snapshot snapshot.toml --rows -o rows.ndjson
+```
+
+`--rows` 按外键依赖顺序写出，每行是一个 JSON 对象，`table` 标明模式与表名，`values` 按快照中的列顺序排列，值为字符串或 null。默认每表最多生成 10,000 行，可用 `--max-rows` 和 `--scale` 调整。使用 `--fallback-rows` 可为缺少行数统计的表指定估计值。
+
+**双表复现**可以从一套可运行的示例开始。在空目录运行 `datagen init`，再运行 `datagen capture`，就会生成 `case.json`。换成自己的数据时，修改以下三个输入：
+
+| 文件 | 填写内容 |
+| --- | --- |
+| [datagen.toml](examples/datagen.toml) | 父子表、关联列、过滤列和输入路径 |
+| [snapshot.toml](examples/snapshot.toml) | 粘贴 SQL、DDL 和带表头的 CSV 执行计划，填写表行数及列信息 |
+| [groups.csv](examples/groups.csv) | 从数据库客户端导出四列分组计数，也可用表格软件编辑后保存为 UTF-8 CSV |
+
+已有 JSON 快照和分组文件仍可直接使用，在配置中填入对应路径即可。复现包和报告由程序生成。
 
 ## 从当前源码开始
 
-在仓库根目录用 Rust 构建和安装。查询采集与测试库写入通过 Java 8+ 和内嵌 JDBC JAR 完成。
+在仓库根目录用 Rust 构建和安装。
 
 ```sh
 cargo install --locked --path .
@@ -26,73 +60,15 @@ datagen generate --table app.demo --rows 2 > sample.sql
 # 第一行：INSERT INTO "APP"."DEMO" (ID, NAME) VALUES (1, 'row_1');
 ```
 
-需要在生产数据留在域内的条件下复现双表查询时，请使用 [`datagen repro` 工作流](#生产数据留在域内的双表查询复现)。如果要估算普通 SELECT 涉及的表行数或生成测试数据，可使用下文的 JDBC 快照流程。
-
 ### 查看运行日志
 
 `generate` 和 `from-sql` 默认以 `info` 级别向标准错误输出带时间戳的阶段和耗时。用 `--log-level debug` 可查看长时间生成 SQL 时的行数进度，以及快照中每张表的计划行数。用 `2>` 可将日志单独保存。
 
 ```sh
-datagen from-sql --snapshot snapshot.json --log-level debug -o preview.json 2> datagen.log
+datagen from-sql --snapshot snapshot.toml --log-level debug -o preview.json 2> datagen.log
 ```
 
 也可用环境变量 `DATAGEN_LOG_LEVEL` 设置默认级别，命令行参数优先。支持 `off`、`error`、`warn`、`info`、`debug` 和 `trace`。使用 `off` 时，命令失败仍会给出诊断和非零退出码。
-
-SQL 和用于 JDBC 导入的测试行分批异步写出，保留生成顺序。CLI 异步等待 JDBC 子进程，每等待 30 秒报告一次当前动作和已用时间。
-
-### 用 JDBC 导出快照，再由 Rust 生成测试数据
-
-在源库能访问的机器上，使用 Java 8 或更高版本运行 [datagen-jdbc.jar](jdbc/datagen-jdbc.jar)。包内包含达梦 JDBC 驱动。只有 Rust 可执行文件时，也可用 `datagen jdbc-jar -o datagen-jdbc.jar` 导出同一份 JAR。
-
-```powershell
-$env:DM_SOURCE_JDBC_URL = 'jdbc:dm://source-host:5236'
-$env:DM_SOURCE_JDBC_USER = 'source_user'
-$env:DM_SOURCE_JDBC_PASSWORD = 'source_password'
-java -jar datagen-jdbc.jar export --sql-file query.sql --out snapshot.json
-```
-
-将 `snapshot.json` 交给 Rust。这个 UTF-8 文件包含版本、原始 SQL、默认模式、源库标识、基表及其依赖的 DDL、统计信息和源执行计划。该文件可能含业务原值。生产数据禁止出域时请在生产域内保管，并使用下文的 `repro pack`。在允许访问原始快照的环境可用 `datagen` 在本地预览预计生成的行数。仓库附有一份从示例数据实际导出的[订单快照](tests/fixtures/orders.snapshot.json)。
-
-```powershell
-datagen from-sql --snapshot snapshot.json --scale 0.1 --max-rows 5000 -o preview.json
-```
-
-在测试环境配置目标连接后，加上 `--apply`。Rust 生成各表的测试行，自动调用内嵌 JAR 批量写入，并在报告中返回目标执行计划。表数据量较大时，临时目录需能容纳一次生成的行文件，程序结束时会清理。
-
-```powershell
-$env:DM_TARGET_JDBC_URL = 'jdbc:dm://test-host:5236'
-$env:DM_TARGET_JDBC_USER = 'test_user'
-$env:DM_TARGET_JDBC_PASSWORD = 'test_password'
-datagen from-sql --snapshot snapshot.json --scale 0.1 --max-rows 5000 --apply -o result.json
-```
-
-源库和测试库可从同一台机器访问时，也可一步执行。Rust 会调用 JAR 生成临时快照，再走同一套读取和写入流程。Java 从 `JAVA_HOME` 或 `PATH` 查找。数据库地址、账号和密码使用上例中的环境变量，示例值均为占位符。
-
-```powershell
-datagen from-sql --sql-file query.sql --scale 0.1 --max-rows 5000 --apply -o result.json
-```
-
-- **采集。** 支持单条只读 SELECT，包括 JOIN、WITH 和子查询。未限定的表名使用源连接的当前模式。程序也会沿外键找到查询未直接引用的父表。
-- **规模和分布。** 默认每表最多 10,000 行。`--scale` 调整行数，`--seed` 控制可重复生成的顺序。生成器利用列的不同值数、空值数、值域和索引组合基数，并按主外键构造关联。有完整频率直方图的普通列会按桶频数分配值，例如保留冷热状态码的比例。报告包含查询常量和统计端点，可出现真实业务值。源表缺少行数统计时，预览仍输出定义及计划，并在 `generation_error` 中说明原因。可用 `--fallback-rows 1000` 指定该表缩放前的估计行数。
-- **写入。** 程序验证源库与目标库的数据库标识，按源 DDL 建立缺少的对象，复用定义匹配的空表。源 DDL 引用的自定义表空间需已在测试库配置。已有数据的表会使写入停止。
-- **结果。** 数据在同一事务内写入，提交前逐表核对行数。数据写入失败会回滚该事务，已经创建的空对象可在修正问题后复用。成功后重新收集目标统计，并用同一条 SQL 获取目标预估执行计划。`source_plan` 与 `target_plan` 都包含列名和计划节点，方便核对连接方式、索引和估算行数。
-
-当前生成器支持普通基表的常用数值、字符、日期和时间类型。有绑定参数的 SQL 需填入本次测试的具体值。虚拟列、自引用或循环外键等暂不支持的结构会在预览报告中说明。CHECK 条件由测试库在写入时校验。统计拟合、行数缩放和测试库配置都会影响执行计划。
-
-### 源端和目的端需要什么权限
-
-从 SQL 采集或预览时使用源端账号。用已有快照运行 `from-sql --snapshot` 预览时，两端均无需连接。加上 `--apply` 后才连接目的端；用快照写入时只需目的端账号。两端均无需直接查询 `SYS.ALL_TABLES`。
-
-| 场景 | 账号需要具备的权限或能力 |
-| --- | --- |
-| 源端采集 | 可登录，对 SQL 涉及的基表和沿外键引用的父表有整表 `SELECT` 权限，能对原 SQL 执行 `EXPLAIN FOR`。能调用 `DBMS_METADATA.GET_DDL` 读取这些表和独立索引的定义，并调用 `DBMS_STATS.TABLE_STATS_SHOW`、`COLUMN_STATS_SHOW`、`INDEX_STATS_SHOW` 读取已有统计。 |
-| 目的端复用已有空表和索引 | 可登录，能查看相关对象并用 `DBMS_METADATA.GET_DDL` 核对定义；对每张目标表有 `SELECT`、`INSERT` 权限，能执行 `LOCK TABLE … IN EXCLUSIVE MODE NOWAIT`。有自增列时还要能执行 `SET IDENTITY_INSERT`。 |
-| 目的端自动补建对象 | 模式缺失时需要 `CREATE SCHEMA`。在账号自己的模式下，缺表时需要 `CREATE TABLE`，缺独立索引时需要 `CREATE INDEX`。跨用户模式建对象时须具备该模式的相应建对象权限；涉及其他所有者的外键父表时，还要核对父表上的 `REFERENCES` 权限。 |
-| 目的端写入后 | 能对目标表执行 `DBMS_STATS.GATHER_TABLE_STATS` 并对原 SQL 执行 `EXPLAIN FOR`；需要切换到源 SQL 的默认模式时，能执行 `SET SCHEMA`。统计收集和执行计划在数据提交后运行。 |
-
-**目录视图。** 源端需能查询 `SYS.ALL_TAB_COLUMNS`、`SYS.ALL_TAB_COLS`、`SYS.ALL_INDEXES`、`SYS.ALL_IND_COLUMNS`、`SYS.ALL_CONSTRAINTS` 和 `SYS.ALL_CONS_COLUMNS`。解析当前模式下的 `DUAL` 时还会查询 `SYS.ALL_SYNONYMS` 和 `SYS.ALL_OBJECTS`。目的端使用 `SYS.ALL_OBJECTS` 和 `SYS.ALL_INDEXES` 检查对象是否存在。
-
-**跨模式 DDL。** 建议用表所有者账号采集。用其他账号时，可先以该账号执行 `SELECT DBMS_METADATA.GET_DDL('TABLE','表名','模式名')`，有独立索引时再用 `'INDEX'` 和索引名核对。DM8 实测中，仅获跨模式表 `SELECT` 的账号能读取统计，但读取 DDL 返回权限不足。[达梦 DBMS_METADATA 文档](https://eco.dameng.com/document/dm/zh-cn/pm/dbms_metadata-package)、[DBMS_STATS 文档](https://eco.dameng.com/document/dm/zh-cn/pm/dbms_stats-package)、[权限管理文档](https://eco.dameng.com/document/dm/zh-cn/pm/discretionary-access-control)
 
 ## 使用 dameng-cli
 
@@ -130,10 +106,10 @@ datagen completions powershell | Out-String | Invoke-Expression
 
 ```bat
 datagen.exe generate --table app.demo --rows 2 > "sample data.sql"
-datagen.exe from-sql --snapshot "snapshot.json" -o "preview.json"
+datagen.exe from-sql --snapshot "snapshot.toml" -o "preview.json"
 ```
 
-要作为本地插件运行，在仓库根目录执行 `cargo build --locked --release`、`dm install .\target\release\datagen.exe`，然后调用 `dm datagen --help`。连接 DM8 时配置与上文相同的 JDBC 环境变量；离线预览已有快照只需 Rust 可执行文件。
+要作为本地插件运行，在仓库根目录执行 `cargo build --locked --release`、`dm install .\target\release\datagen.exe`，然后调用 `dm datagen --help`。
 
 ## GNU/Linux 安装与 Shell 补全
 
@@ -159,51 +135,47 @@ sh tests/platform/test-shell.sh target/release/datagen
 cargo package --locked
 ```
 
-要从 Java 源码重新打包，在仓库根目录配置 JDK 和 Python 3 后执行 `python jdbc/build.py`。构建脚本校验依赖的 SHA-256，生成 `jdbc/datagen-jdbc.jar`。
-
-安装 JDK 并为两个专用 DM8 测试库配置好 `DM_SOURCE_JDBC_*`、`DM_TARGET_JDBC_*` 后，可运行 `cargo test --locked --test from_sql_live -- --ignored` 验证真实双库流程。测试使用各自新建的临时模式准备样本并在结束时清理，两端账号均需相应的建模和写入权限。
-
 GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 Windows x64、x86 和 ARM64。Windows 验证 cmd.exe、Windows PowerShell 5.1、PowerShell 7 和安装器；Linux 验证 Shell 与安装器，x86_64 Linux 还使用真实的 `dm` 安装并调用插件。
 
-首次发布前，在 GitHub 仓库 **Settings → Pages → Source** 选择 **GitHub Actions**，并设置仓库 Actions secret `CARGO_REGISTRY_TOKEN`，供发布任务访问 crates.io。推送与 Cargo 版本匹配的标签（如 `v0.1.0`）后，工作流会将六个平台的二进制、JDBC JAR 和 `SHA256SUMS` 上传到 GitHub Releases，并发布 crate。默认分支的 `docs/` 更新会触发 Pages 部署。维护步骤见[贡献指南](CONTRIBUTING.md)。
+首次发布前，在 GitHub 仓库 **Settings → Pages → Source** 选择 **GitHub Actions**，并设置仓库 Actions secret `CARGO_REGISTRY_TOKEN`，供发布任务访问 crates.io。推送与 Cargo 版本匹配的标签（如 `v0.1.0`）后，工作流会将六个平台的二进制和 `SHA256SUMS` 上传到 GitHub Releases，并发布 crate。默认分支的 `docs/` 更新会触发 Pages 部署。维护步骤见[贡献指南](CONTRIBUTING.md)。
 
 ## 生产数据留在域内的双表查询复现
 
-`datagen repro` 首版适用于父表上两个类别列的等值过滤，以及单列主键到明细外键的一对多连接。父键必须唯一且非空，明细全部关联父记录。两侧分别准备布局文件，索引按相同角色顺序填写。下面是一个测试侧布局示例。
+`datagen repro` 首版适用于父表上两个类别列的等值过滤，以及单列主键到明细外键的一对多连接。父键必须唯一且非空，明细全部关联父记录。生产侧的配置和测试侧的布局按相同顺序列出对应索引。
 
-```json
-{
-  "parent": {"schema":"LAB","name":"ORDERS"},
-  "child": {"schema":"LAB","name":"ITEMS"},
-  "parent_id":"ID", "child_id":"ID", "foreign_key":"ORDER_ID",
-  "filter_a":"TENANT", "filter_b":"STATUS",
-  "indexes":["IX_TENANT_STATUS","IX_ORDER_ID"]
-}
-```
+1. 在生产域内准备 `snapshot.toml`，使用同一批数据的查询计划与统计，格式见[示例快照](examples/snapshot.toml)。运行 `datagen init`，在配置的 `[layout]` 中填写父子表、关联列、两个过滤列和按角色排序的索引。已有 v1 快照可以继续使用。
 
-1. 生产和测试侧分别给 JDBC export 指定本侧布局，仅查询父表关联键、明细外键和两个过滤列的列统计。明细主键用于生成测试行。执行以下命令生成分布查询，再用故障参数绑定 `:a` 和 `:b`，将结果保存为 JSON 对象数组，例如 `[{"a":1,"b":1,"fanout":5,"parents":20}]`。这行表示两个条件都命中的父记录有 20 条，每条关联 5 条明细。类别 0 表示 NULL，1 表示命中，其余编号按各列非命中值的顺序分配。查询需要聚合明细和排序，可在同一时点的生产域内副本采集。出现负计数表示存在孤立或空外键，打包会失败。
+2. 准备 [groups.csv](examples/groups.csv)。如需分组查询，可运行 `datagen repro profile --layout datagen.toml -o profile.sql`，在自己的数据库客户端执行，给 `:a`、`:b` 绑定故障查询的两个等值过滤参数，并将结果导出为带表头 `a,b,fanout,parents` 的 UTF-8 CSV。例如数据行 `1,1,5,20` 表示两个条件均命中的父记录有 20 条，每条关联 5 条明细。分组编号 0 表示 NULL，1 表示命中，其他编号区分非命中值。
 
-   ```sh
-   java -jar datagen-jdbc.jar export --sql-file query.sql --repro-layout private-layout.json --out private-snapshot.json
-   datagen repro profile --layout private-layout.json -o profile.sql
-   datagen repro pack --layout private-layout.json --snapshot private-snapshot.json --groups groups.json -o case.json
-   ```
-
-2. 有历史执行计划时给 pack 加 `--incident-plan plan.json`，格式与快照的 `source_plan` 相同。默认使用采集时的 EXPLAIN。可选的 `--runtime metrics.json` 接受按该执行计划节点顺序排列的对象数组，每个对象支持 `actual_rows`、`elapsed_us`、`spill_bytes`，未知值留空。历史计划与采集时统计可能来自不同时间，应在事故记录中注明。仅将经过出域审查的 case.json 交给测试侧；复现包保留精确计数，包括小分组和热点频次。SQL、DDL、端点、参数、连接信息、计划谓词和对象原名留在域内。未知算子会终止打包。
+   在配置所在目录执行 `datagen capture`。配置中的 `snapshot`、`groups`、`output` 和可选的 `incident_plan`、`runtime` 路径相对于配置文件解析。历史计划可使用与快照中 `plan` 相同的 CSV 表头；运行指标 CSV 使用 `actual_rows,elapsed_us,spill_bytes`，未知值留空。默认使用快照内的计划。已有 JSON 布局的用户也可直接使用 `datagen repro pack`。生成的复现包保留精确分组计数，出域前需审查。
 
 3. 测试侧按经审查的结构建立空表和索引，核对 DM 构建、会话参数、数据类型及分区。脚本仅写布局中的五个列角色，键从 1 开始，类别写入合成整数或 NULL。目标列应能容纳这些数值，其他必填列需要默认值。当前按数值顺序验证编码，仅适合相应的数值型测试列。执行时在专用空库启用遇错即停；DM 收集统计可提交事务，失败重试前需重新准备空表。
 
+   测试侧的 `test-layout.toml` 示例：
+
+   ```toml
+   [layout]
+   parent = { schema = "LAB", name = "ORDERS" }
+   child = { schema = "LAB", name = "ITEMS" }
+   parent_id = "ID"
+   child_id = "ID"
+   foreign_key = "ORDER_ID"
+   filter_a = "TENANT"
+   filter_b = "STATUS"
+   indexes = ["IX_TENANT_STATUS", "IX_ORDER_ID"]
+   ```
+
    ```sh
-   datagen repro sql --case case.json --layout test-layout.json -o load.sql
-   datagen repro profile --layout test-layout.json -o verify-distribution.sql
+   datagen repro sql --case case.json --layout test-layout.toml -o load.sql
+   datagen repro profile --layout test-layout.toml -o verify-distribution.sql
    ```
 
    默认在装载完成后收集表级统计，然后仅对布局指定的关联列和过滤列逐列调用 `SP_COL_STAT_INIT`。可在 sql 命令加 `--stats-after 1000`，在前 1000 条父记录及其明细装入后收集一次，再装载剩余数据。该方式用于模拟旧统计，装载顺序由分组决定。测试期间控制自动统计刷新，并用快照回读检验。它不能自动还原历史采样结果或物理页布局。
 
-4. 在测试库执行 load.sql，用两个合成参数 `1` 执行 verify-distribution.sql 并导出 test-groups.json。将原查询和绑定参数在域内改写为经审查的测试等价版本，保持投影、谓词、索引与参数类型。用 JDBC export 加 `--repro-layout test-layout.json` 采集测试查询的快照。按需把测试运行指标传给 compare。
+4. 在测试库执行 load.sql，用两个合成参数 `1` 执行 verify-distribution.sql 并导出 test-groups.csv。将原查询和绑定参数在域内改写为经审查的测试等价版本，保持投影、谓词、索引与参数类型。按相同 TOML 快照格式提供测试查询的执行计划与统计。按需把测试运行指标传给 compare。
 
    ```sh
-   datagen repro compare --case case.json --layout test-layout.json --snapshot test-snapshot.json --groups test-groups.json -o comparison.json
+   datagen repro compare --case case.json --layout test-layout.toml --snapshot test-snapshot.toml --groups test-groups.csv -o comparison.json
    ```
 
 先看 `groups_equal` 判断组合分布是否一致，再看 `compared_stats_equal` 判断采集的统计是否一致。`operator_differences` 按节点位置列出计划差异；提供运行指标时，`baseline_runtime` 与 `target_runtime` 分别列出两侧实测值。
