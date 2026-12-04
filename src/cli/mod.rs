@@ -35,6 +35,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// 从当前目录的 query.sql、private-layout.json 和 params.json 采集双表复现包
+    Capture {
+        /// 输出复现包路径
+        #[arg(short, long, default_value = "case.json")]
+        output: PathBuf,
+    },
     /// 双表等值查询的分布采集、脱敏打包、合成与基线比较
     Repro {
         #[command(subcommand)]
@@ -93,6 +99,7 @@ async fn write_buffered(
 
 async fn write_command(command: Command, file: Option<fs::File>) -> Result<()> {
     match command {
+        Command::Capture { .. } => unreachable!("capture shortcut expanded in run"),
         Command::Repro { action, .. } => action.write(file).await,
         Command::JdbcJar { .. } => write_buffered(file, |out| Ok(out.write_all(jdbc::JAR)?)).await,
         Command::FromSql { options, .. } => {
@@ -124,6 +131,20 @@ async fn write_command(command: Command, file: Option<fs::File>) -> Result<()> {
 }
 
 async fn run(command: Command) -> Result<()> {
+    // Route the directory shortcut through the same input checks and atomic writer.
+    let command = match command {
+        Command::Capture { output } => Command::Repro {
+            action: repro::Action::Capture {
+                sql_file: "query.sql".into(),
+                layout: "private-layout.json".into(),
+                params: "params.json".into(),
+                incident_plan: None,
+                runtime: None,
+            },
+            output: Some(output),
+        },
+        command => command,
+    };
     let path = match &command {
         Command::JdbcJar { output } => Some(output.clone()),
         Command::Repro { output, .. }

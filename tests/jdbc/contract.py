@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-binary, java, classes, fixtures, jar, agent, dest = map(Path, sys.argv[1:])
+binary, java, classes, fixtures, jar, agent, dest = [Path(arg).resolve() for arg in sys.argv[1:]]
 env = dict(os.environ)
 for side in ("SOURCE", "TARGET"):
     for field, value in [("URL", "jdbc:dm://fixture"), ("USER", "test_" + side.lower()), ("PASSWORD", "fixture")]:
@@ -15,8 +15,8 @@ env.update(FIXTURE_JAVA=str(java), FIXTURE_CP=os.pathsep.join(map(str, [fixtures
            FIXTURE_AGENT=f"-javaagent:{agent}=destfile={dest},includes=datagen.*")
 
 
-def execute(args, *, input=None, failure=None, **options):
-    result = subprocess.run(args, env={**env, **options}, input=input, capture_output=True)
+def execute(args, *, input=None, failure=None, cwd=None, **options):
+    result = subprocess.run(args, env={**env, **options}, input=input, cwd=cwd, capture_output=True)
     if failure is None:
         assert result.returncode == 0, result.stderr.decode()
     else:
@@ -70,6 +70,10 @@ with tempfile.TemporaryDirectory() as work:
     groups.write_text('[{"a":1,"b":1,"fanout":2,"parents":3}]')
     expected = execute(repro + ["pack", "--layout", str(layout), "--groups", str(groups), "--snapshot", str(snapshot)])
     assert case.read_bytes() == expected and json.loads(expected)["groups"] == json.loads(groups.read_text())
+    (root / "private-layout.json").write_bytes(layout.read_bytes())
+    case.unlink()
+    execute([str(binary.resolve()), "capture"], cwd=root, FIXTURE_MODE="capture")
+    assert case.read_bytes() == expected
     execute(capture + ["-o", str(params)], failure="覆盖输入")
     params.write_text('{"a":null,"b":1}')
     execute(capture + ["-o", str(case)], failure="参数 a")

@@ -197,11 +197,13 @@ GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 
 }
 ```
 
-1. 在生产域内设置源库连接，将本次查询的两个等值过滤值写入私有文件 `params.json`，例如 `{"a":42,"b":"已付"}`。字段分别对应布局中的 `filter_a` 和 `filter_b`，支持 JSON 数字和字符串。用于获取计划的 `query.sql` 须已填入相同的具体值。运行以下命令，工具会用同一源库连接采集快照并绑定参数查询分布，最后生成复现包。分布查询涉及聚合和排序，需要固定数据时可在同一时点的域内副本上运行。
+1. 在生产域内设置源库连接，将本次查询的两个等值过滤值写入私有文件 `params.json`，例如 `{"a":42,"b":"已付"}`。字段分别对应布局中的 `filter_a` 和 `filter_b`，支持 JSON 数字和字符串。用于获取计划的 `query.sql` 须已填入相同的具体值。将 `query.sql`、`private-layout.json` 和 `params.json` 放在当前目录，运行以下命令，工具会用同一源库连接采集快照并绑定参数查询分布，最后生成复现包。分布查询涉及聚合和排序，需要固定数据时可在同一时点的域内副本上运行。
 
    ```sh
-   datagen repro capture --sql-file query.sql --layout private-layout.json --params params.json -o case.json
+   datagen capture
    ```
+
+   默认输出到当前目录的 `case.json`，可用 `-o` 改名。自定义输入路径或附加历史计划时，使用 `datagen repro capture --help` 查看完整参数。
 
    已有原始采集材料时，也可沿用分步流程。生产和测试侧分别给 JDBC export 指定本侧布局，仅查询父表关联键、明细外键和两个过滤列的列统计。明细主键用于生成测试行。执行以下命令生成分布查询，再用故障参数绑定 `:a` 和 `:b`，将结果保存为 JSON 对象数组，例如 `[{"a":1,"b":1,"fanout":5,"parents":20}]`。这行表示两个条件都命中的父记录有 20 条，每条关联 5 条明细。类别 0 表示 NULL，1 表示命中，其余编号按各列非命中值的顺序分配。查询需要聚合明细和排序，可在同一时点的生产域内副本采集。出现负计数表示存在孤立或空外键，打包会失败。
 

@@ -80,7 +80,8 @@ pub enum OfflineAction {
     },
 }
 fn read<T: DeserializeOwned>(p: &Path) -> Result<T> {
-    serde_json::from_reader(BufReader::new(File::open(p)?))
+    let file = File::open(p).with_context(|| format!("打开 {} 失败", p.display()))?;
+    serde_json::from_reader(BufReader::new(file))
         .with_context(|| format!("读取 {} 失败", p.display()))
 }
 
