@@ -185,25 +185,17 @@ GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 
 
 ## 生产数据留在域内的双表查询复现
 
-`datagen repro` 首版适用于父表上两个类别列的等值过滤，以及单列主键到明细外键的一对多连接。父键必须唯一且非空，明细全部关联父记录。两侧分别准备布局文件，索引按相同角色顺序填写。下面是一个测试侧布局示例。
+`datagen repro` 首版适用于父表上两个类别列的等值过滤，以及单列主键到明细外键的一对多连接。父键必须唯一且非空，明细全部关联父记录。生产侧的配置和测试侧的布局按相同顺序列出对应索引。
 
-```json
-{
-  "parent": {"schema":"LAB","name":"ORDERS"},
-  "child": {"schema":"LAB","name":"ITEMS"},
-  "parent_id":"ID", "child_id":"ID", "foreign_key":"ORDER_ID",
-  "filter_a":"TENANT", "filter_b":"STATUS",
-  "indexes":["IX_TENANT_STATUS","IX_ORDER_ID"]
-}
-```
+1. 在生产域内的工作目录首次运行 `datagen init`，编辑生成的 [datagen.toml 配置样例](examples/datagen.toml)。把 SELECT 写在 `sql` 中，在 `[source]` 填源库连接，在 `[layout]` 填父子表、列和索引，在 `[params]` 填与 SQL 等值条件相同的两个过滤值。配置文件保存在生产域内；连接字段省略时沿用对应的 `DM_SOURCE_JDBC_*` 环境变量。
 
-1. 在生产域内设置源库连接，将本次查询的两个等值过滤值写入私有文件 `params.json`，例如 `{"a":42,"b":"已付"}`。字段分别对应布局中的 `filter_a` 和 `filter_b`，支持 JSON 数字和字符串。用于获取计划的 `query.sql` 须已填入相同的具体值。将 `query.sql`、`private-layout.json` 和 `params.json` 放在当前目录，运行以下命令，工具会用同一源库连接采集快照并绑定参数查询分布，最后生成复现包。分布查询涉及聚合和排序，需要固定数据时可在同一时点的域内副本上运行。
+   编辑完成后，每次采集只需运行：
 
    ```sh
    datagen capture
    ```
 
-   默认输出到当前目录的 `case.json`，可用 `-o` 改名。自定义输入路径或附加历史计划时，使用 `datagen repro capture --help` 查看完整参数。
+   默认生成配置文件旁的 `case.json`。可以在配置中修改 `output`（相对路径以配置文件目录为准），也可用 `-o` 临时覆盖。用 `-c` 可指定另一份配置。当前目录没有 `datagen.toml` 时，原有的 `query.sql`、`private-layout.json` 和 `params.json` 三文件用法仍可使用。自定义分步输入和历史计划参数见 `datagen repro capture --help`。
 
    已有原始采集材料时，也可沿用分步流程。生产和测试侧分别给 JDBC export 指定本侧布局，仅查询父表关联键、明细外键和两个过滤列的列统计。明细主键用于生成测试行。执行以下命令生成分布查询，再用故障参数绑定 `:a` 和 `:b`，将结果保存为 JSON 对象数组，例如 `[{"a":1,"b":1,"fanout":5,"parents":20}]`。这行表示两个条件都命中的父记录有 20 条，每条关联 5 条明细。类别 0 表示 NULL，1 表示命中，其余编号按各列非命中值的顺序分配。查询需要聚合明细和排序，可在同一时点的生产域内副本采集。出现负计数表示存在孤立或空外键，打包会失败。
 
@@ -213,9 +205,21 @@ GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 
    datagen repro pack --layout private-layout.json --snapshot private-snapshot.json --groups groups.json -o case.json
    ```
 
-2. 有历史执行计划时给 `capture` 或 `pack` 加 `--incident-plan plan.json`，格式与快照的 `source_plan` 相同。默认使用采集时的 EXPLAIN。可选的 `--runtime metrics.json` 接受按该执行计划节点顺序排列的对象数组，每个对象支持 `actual_rows`、`elapsed_us`、`spill_bytes`，未知值留空。历史计划与采集时统计可能来自不同时间，应在事故记录中注明。仅将经过出域审查的 case.json 交给测试侧；复现包保留精确计数，包括小分组和热点频次。SQL、DDL、端点、参数、连接信息、计划谓词和对象原名留在域内。未知算子会终止打包。
+2. 有历史执行计划时给 `repro capture` 或 `repro pack` 加 `--incident-plan plan.json`，格式与快照的 `source_plan` 相同。默认使用采集时的 EXPLAIN。可选的 `--runtime metrics.json` 接受按该执行计划节点顺序排列的对象数组，每个对象支持 `actual_rows`、`elapsed_us`、`spill_bytes`，未知值留空。历史计划与采集时统计可能来自不同时间，应在事故记录中注明。仅将经过出域审查的 case.json 交给测试侧；复现包保留精确计数，包括小分组和热点频次。SQL、DDL、端点、参数、连接信息、计划谓词和对象原名留在域内。未知算子会终止打包。
 
 3. 测试侧按经审查的结构建立空表和索引，核对 DM 构建、会话参数、数据类型及分区。脚本仅写布局中的五个列角色，键从 1 开始，类别写入合成整数或 NULL。目标列应能容纳这些数值，其他必填列需要默认值。当前按数值顺序验证编码，仅适合相应的数值型测试列。执行时在专用空库启用遇错即停；DM 收集统计可提交事务，失败重试前需重新准备空表。
+
+   测试侧的 `test-layout.json` 示例：
+
+   ```json
+   {
+     "parent": {"schema":"LAB","name":"ORDERS"},
+     "child": {"schema":"LAB","name":"ITEMS"},
+     "parent_id":"ID", "child_id":"ID", "foreign_key":"ORDER_ID",
+     "filter_a":"TENANT", "filter_b":"STATUS",
+     "indexes":["IX_TENANT_STATUS","IX_ORDER_ID"]
+   }
+   ```
 
    ```sh
    datagen repro sql --case case.json --layout test-layout.json -o load.sql

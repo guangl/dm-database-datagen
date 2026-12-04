@@ -74,6 +74,34 @@ with tempfile.TemporaryDirectory() as work:
     case.unlink()
     execute([str(binary.resolve()), "capture"], cwd=root, FIXTURE_MODE="capture")
     assert case.read_bytes() == expected
+    single = root / "single"
+    single.mkdir()
+    config = single / "datagen.toml"
+    execute([binary, "init"], cwd=single)
+    template = config.read_text()
+    execute([binary, "init"], cwd=single, failure="无法新建")
+    assert config.read_text() == template
+    # Use the shipped template, retaining its structure while selecting fixture objects.
+    settings = template.replace("source-host:5236", "fixture").replace("source_user", "test_source")
+    settings = settings.replace('# password = "..."', 'password = "fixture"')
+    start, end = settings.index('sql = """'), settings.index('output =')
+    settings = settings[:start] + "sql = " + json.dumps(sqlfile.read_text(), ensure_ascii=False) + "\n" + settings[end:]
+    settings = settings.replace('a = 42', 'a = 42.1234567890123456789').replace('b = "已付"', """b = "客户'A" """)
+    for old, new in [("ORDERS", "T"), ("ITEMS", "P"), ('"ORDER_ID"', '"ID"'),
+                     ('child_id = "ID"', 'child_id = "K"'), ('"TENANT"', '"K"'),
+                     ('"STATUS"', '"V"'), ('"IX_TENANT_STATUS", "IX_ORDER_ID"', '"IX"')]:
+        settings = settings.replace(old, new)
+    config.write_text(settings)
+    execute([binary, "capture"], cwd=single, FIXTURE_MODE="capture", DM_SOURCE_JDBC_URL="invalid")
+    assert (single / "case.json").read_bytes() == expected
+    execute([binary, "capture", "-c", config, "-o", config], cwd=root, failure="覆盖输入配置")
+    config.write_text(settings.replace('output = "case.json"', 'output = "alternative.json"'))
+    execute([binary, "capture", "-c", config], cwd=root, FIXTURE_MODE="capture")
+    assert (single / "alternative.json").read_bytes() == expected
+    config.write_text(settings.replace('a = 42.1234567890123456789', 'a = true'))
+    execute([binary, "capture"], cwd=single, failure="有限数字")
+    config.write_text("password = [")
+    execute([binary, "capture"], cwd=single, failure="配置无效")
     execute(capture + ["-o", str(params)], failure="覆盖输入")
     params.write_text('{"a":null,"b":1}')
     execute(capture + ["-o", str(case)], failure="参数 a")

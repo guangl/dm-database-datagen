@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use tokio::{fs::File, io::AsyncWriteExt, process::Command};
 
@@ -18,7 +18,27 @@ use crate::{
 
 pub const JAR: &[u8] = include_bytes!("../jdbc/datagen-jdbc.jar");
 
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceConnection {
+    url: Option<String>,
+    user: Option<String>,
+    password: Option<String>,
+}
+
+pub(crate) fn private_directory(prefix: &str) -> Result<TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().context("创建私有临时目录失败")
+}
+
 pub struct Bridge {
+    pub source: SourceConnection,
     work: TempDir,
     jar: PathBuf,
 }
@@ -26,17 +46,14 @@ pub struct Bridge {
 impl Bridge {
     pub async fn new() -> Result<Self> {
         tokio::task::spawn_blocking(|| {
-            let mut builder = tempfile::Builder::new();
-            builder.prefix("datagen-jdbc-");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                builder.permissions(fs::Permissions::from_mode(0o700));
-            }
-            let work = builder.tempdir().context("创建 JDBC 临时工作目录失败")?;
+            let work = private_directory("datagen-jdbc-")?;
             let jar = work.path().join("datagen-jdbc.jar");
             fs::write(&jar, JAR).context("写入 JDBC JAR 失败")?;
-            Ok(Self { work, jar })
+            Ok(Self {
+                work,
+                jar,
+                source: SourceConnection::default(),
+            })
         })
         .await
         .context("准备 JDBC 工作目录的任务中断")?
@@ -69,6 +86,17 @@ impl Bridge {
         };
         for key in ["URL", "USER", "PASSWORD"] {
             command.env_remove(format!("{unused}{key}"));
+        }
+        if action != "apply" {
+            for (key, value) in [
+                ("URL", &self.source.url),
+                ("USER", &self.source.user),
+                ("PASSWORD", &self.source.password),
+            ] {
+                if let Some(value) = value {
+                    command.env(format!("DM_SOURCE_JDBC_{key}"), value);
+                }
+            }
         }
         let start = Instant::now();
         log::info!("启动 JDBC {action}");

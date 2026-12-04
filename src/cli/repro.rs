@@ -1,5 +1,7 @@
 //! Restricted two-table reproduction workflow. Only typed counts and enumerated
 //! plan fields cross the boundary. Names are supplied separately at each site.
+pub(super) mod config;
+
 use crate::{
     snapshot::model::{TableName, quote},
     snapshot::{ExecutionPlan, FORMAT_VERSION, Snapshot},
@@ -17,6 +19,8 @@ use std::{
 pub enum Action {
     /// 在生产域内通过源 JDBC 连接采集分布并输出复现包
     Capture {
+        #[arg(skip)]
+        source: crate::jdbc::SourceConnection,
         #[arg(long)]
         sql_file: PathBuf,
         #[arg(long)]
@@ -488,6 +492,7 @@ impl Action {
         match self {
             Self::Offline(action) => super::write_buffered(file, move |out| action.run(out)).await,
             Self::Capture {
+                source,
                 sql_file,
                 layout,
                 params,
@@ -495,7 +500,8 @@ impl Action {
                 runtime,
             } => {
                 let roles = Layout::read(&layout)?;
-                let bridge = crate::jdbc::Bridge::new().await?;
+                let mut bridge = crate::jdbc::Bridge::new().await?;
+                bridge.source = source;
                 let captured = bridge.capture(&sql_file, &roles, &params).await?;
                 let data = crate::snapshot::read_json(&captured).await?;
                 let case = pack(data, &roles, incident_plan, runtime)?;
@@ -517,6 +523,7 @@ impl Action {
                 params,
                 incident_plan,
                 runtime,
+                ..
             } => [sql_file, layout, params]
                 .into_iter()
                 .chain(incident_plan)

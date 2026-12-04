@@ -95,8 +95,7 @@ datagen from-sql --snapshot snapshot.json -o preview.json</code></pre>
         <h2>双表查询复现</h2>
         <p>当查询在父表上有两个等值过滤条件，并通过单列主外键连接明细表时，可以在测试库重建两个条件的组合分布，以及每组父记录关联的明细行数。两侧各准备一份布局文件，按同一顺序列出对应索引。<a href="https://github.com/guangl/dm-database-datagen#生产数据留在域内的双表查询复现">布局 JSON 示例与完整步骤</a></p>
         <h3>生产域内采集和打包</h3>
-        <p>设置源端连接，将故障查询的两个过滤值写入私有文件 <code>params.json</code>，例如 <code>{"a":42,"b":"已付"}</code>，对应布局中的 <code>filter_a</code> 和 <code>filter_b</code>。<code>query.sql</code> 中填入相同的具体值。</p>
-        <p>在包含 <code>query.sql</code>、<code>private-layout.json</code> 和 <code>params.json</code> 的目录运行，结果保存为 <code>case.json</code>。</p>
+        <p>首次运行 <code>datagen init</code> 生成 <code>datagen.toml</code>。在这一份配置里填写源库连接、SQL、父子表布局和两个过滤值。保存后运行以下命令，默认生成 <code>case.json</code>。</p>
         <pre><code>datagen capture</code></pre>
         <p>原始快照、SQL 和生产布局留在域内。复现包仍保留精确的小分组计数和热点频次，审查通过后再将 <code>case.json</code> 交给测试侧。</p>
         <h3>测试侧装载和比较</h3>

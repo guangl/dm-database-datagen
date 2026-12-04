@@ -1,1 +1,3 @@
 /target
+datagen.toml
+!/examples/datagen.toml

@@ -35,11 +35,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 从当前目录的 query.sql、private-layout.json 和 params.json 采集双表复现包
+    /// 在当前目录生成 datagen.toml 配置样例
+    Init,
+    /// 读取 datagen.toml 采集双表复现包
     Capture {
+        /// 采集配置路径，默认读取当前目录的 datagen.toml
+        #[arg(short, long)]
+        config: Option<PathBuf>,
         /// 输出复现包路径
-        #[arg(short, long, default_value = "case.json")]
-        output: PathBuf,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
     },
     /// 双表等值查询的分布采集、脱敏打包、合成与基线比较
     Repro {
@@ -99,6 +104,13 @@ async fn write_buffered(
 
 async fn write_command(command: Command, file: Option<fs::File>) -> Result<()> {
     match command {
+        Command::Init => {
+            let mut file = NamedTempFile::new_in(".")?;
+            file.write_all(include_bytes!("../../examples/datagen.toml"))?;
+            file.persist_noclobber("datagen.toml")
+                .context("无法新建 datagen.toml")?;
+            Ok(())
+        }
         Command::Capture { .. } => unreachable!("capture shortcut expanded in run"),
         Command::Repro { action, .. } => action.write(file).await,
         Command::JdbcJar { .. } => write_buffered(file, |out| Ok(out.write_all(jdbc::JAR)?)).await,
@@ -131,18 +143,33 @@ async fn write_command(command: Command, file: Option<fs::File>) -> Result<()> {
 }
 
 async fn run(command: Command) -> Result<()> {
-    // Route the directory shortcut through the same input checks and atomic writer.
+    let _inputs;
     let command = match command {
-        Command::Capture { output } => Command::Repro {
-            action: repro::Action::Capture {
-                sql_file: "query.sql".into(),
-                layout: "private-layout.json".into(),
-                params: "params.json".into(),
-                incident_plan: None,
-                runtime: None,
-            },
-            output: Some(output),
-        },
+        Command::Capture { config, output } => {
+            let default = Path::new("datagen.toml");
+            let (action, output) = if config.is_some() || default.try_exists()? {
+                let prepared =
+                    repro::config::prepare(config.as_deref().unwrap_or(default), output)?;
+                _inputs = prepared.directory;
+                (prepared.action, prepared.output)
+            } else {
+                (
+                    repro::Action::Capture {
+                        source: Default::default(),
+                        sql_file: "query.sql".into(),
+                        layout: "private-layout.json".into(),
+                        params: "params.json".into(),
+                        incident_plan: None,
+                        runtime: None,
+                    },
+                    output.unwrap_or_else(|| "case.json".into()),
+                )
+            };
+            Command::Repro {
+                action,
+                output: Some(output),
+            }
+        }
         command => command,
     };
     let path = match &command {

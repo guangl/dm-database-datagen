@@ -17,6 +17,8 @@
 
 ### 双表查询复现
 
+- 运行 `datagen init` 生成单文件配置 `datagen.toml`，填写源库连接、SQL、布局和参数后可直接运行 `datagen capture`。
+
 - 新增当前目录快捷命令 `datagen capture` 及完整命令 `datagen repro capture`，读取生产布局、SQL 和过滤参数，在源端采集快照与分组计数，一次生成可审查的复现包。
 
 - 新增 `datagen repro profile/pack/sql/compare`，支持父表两个等值条件与明细表单列外键连接的查询。可在生产域内按过滤值和明细数采集分组，在独立测试库生成合成数据，再比较分布、统计与执行计划。
