@@ -63,19 +63,22 @@ public final class FixtureDriver implements Driver {
     if (sql.startsWith("SELECT SF_GET_SCHEMA")) return scalar(target ? "USER1" : "APP");
     if (sql.contains("PERMANENT_MAGIC")) return scalar(target ? "2/2" : "1/1");
     if (sql.startsWith("EXPLAIN FOR")) return scalar("SCAN");
-    if (sql.startsWith("SELECT NUM_ROWS")) return new String[][]{{"10","1"}};
-    if (sql.startsWith("SELECT TABLEDEF")) return scalar(TABLE);
-    if (sql.startsWith("SELECT INDEXDEF")) return scalar(INDEX);
+    if (sql.contains("TABLE_STATS_SHOW")) return new String[][]{{"10","1"}};
+    if (sql.startsWith("SELECT DBMS_METADATA.GET_DDL")) {
+      if ("TABLE".equals(params.get(1))) return scalar(TABLE);
+      if ("INDEX".equals(params.get(1))) return scalar(INDEX);
+      throw new AssertionError(params);
+    }
     if (sql.startsWith("SELECT c.COLUMN_NAME")) {
       List<String[]> rows = new ArrayList<>();
       for (String col : Arrays.asList("ID","K","V","LABEL")) {
         if (!sql.contains(" IN (") || params.containsValue(col))
-          rows.add(new String[]{col,col.equals("LABEL")?"VARCHAR":"INT","12",null,null,"Y",col.equals("ID")?"1":"0","NO","2","0","2"});
+          rows.add(new String[]{col,col.equals("LABEL")?"VARCHAR":"INT","12",null,null,"Y","NO"});
       }
       return rows.toArray(new String[0][]);
     }
-    if (sql.contains("COLUMN_STATS_SHOW")) return new String[][]{{null,"1","10",null,null,null,"FREQUENCY"}};
-    if (sql.startsWith("SELECT i.INDEX_NAME")) return new String[][]{{"IX","UNIQUE","ID","ASC","2","1"}};
+    if (sql.contains("COLUMN_STATS_SHOW")) return new String[][]{{"2","1","10","0",null,"2","FREQUENCY"}};
+    if (sql.startsWith("SELECT i.INDEX_NAME")) return new String[][]{{"IX","UNIQUE","ID","ASC","1"}};
     if (sql.contains("INDEX_STATS_SHOW")) return new String[][]{{"1","1","2",null,"10","2"}};
     if (sql.startsWith("SELECT k.CONSTRAINT_NAME")) {
       if (mode.equals("foreign")) return new String[][]{{"FK","R","K","APP","P","ID"}};
@@ -100,12 +103,29 @@ public final class FixtureDriver implements Driver {
           case "execute":
             if (args != null) sql = (String)args[0];
             resultNumber = 0;
+            if (mode.equals("unsupported-index-stats") && sql.contains("INDEX_STATS_SHOW"))
+              throw new SQLException("unsupported statistics", "", -7090);
+            if (mode.equals("denied-ddl") && sql.contains("DBMS_METADATA.GET_DDL"))
+              throw new SQLException("permission denied");
             if (sql.startsWith("SELECT") || sql.startsWith("EXPLAIN") || sql.contains("STATS_SHOW")) return true;
             mutations.add(sql);
             if ((mode.equals("ddl") && sql.startsWith("CREATE")) ||
                 (mode.equals("stats") && sql.contains("GATHER_TABLE"))) throw new SQLException("fixture statement failure");
             return false;
           case "executeQuery":
+            if (sql.startsWith("SELECT * FROM") && sql.endsWith(" WHERE 1=0")) {
+              List<String> columns = Arrays.asList("ID", "K", "V", "LABEL");
+              return proxy(ResultSet.class, (m, a) -> {
+                if (m.equals("close")) return null;
+                if (!m.equals("getMetaData")) throw new AssertionError(m);
+                return proxy(ResultSetMetaData.class, (key, arg) -> {
+                  if (key.equals("getColumnCount")) return columns.size();
+                  if (key.equals("getColumnName")) return columns.get((int)arg[0] - 1);
+                  if (key.equals("isAutoIncrement")) return (int)arg[0] == 1;
+                  throw new AssertionError(key);
+                });
+              });
+            }
             return rows(data(args == null ? sql : (String)args[0], params, target));
           case "getResultSet":
             if (resultNumber == 1) return rows(new String[][]{

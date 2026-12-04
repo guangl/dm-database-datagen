@@ -15,7 +15,7 @@ import java.util.*;
 final class Apply {
   private static final int BATCH_SIZE = 256;
 
-  private static String quote(String s) {
+  static String quote(String s) {
     check(s.indexOf('\0') < 0, "标识符包含无效的空字符");
     return "\"" + s.replace("\"", "\"\"") + "\"";
   }
@@ -353,13 +353,12 @@ final class Apply {
     for (Table t : tables) {
       if (exists(
           c,
-          "SELECT COUNT(*) FROM SYS.ALL_TABLES WHERE OWNER=? AND TABLE_NAME=?",
+          "SELECT COUNT(*) FROM SYS.ALL_OBJECTS WHERE OWNER=? AND OBJECT_NAME=? AND OBJECT_TYPE='TABLE'",
           t.schema,
           t.name)) {
         empty(c, t);
         check(
-            t.ddl.equals(
-                tableDdl(scalar(c, "SELECT TABLEDEF(?,?) FROM DUAL", t.schema, t.name), t)),
+            t.ddl.equals(tableDdl(Export.ddl(c, "TABLE", t.schema, t.name), t)),
             "目标表 " + t.qualified + " 的定义与源库不一致");
       } else {
         statements.add(t.ddl);
@@ -373,12 +372,7 @@ final class Apply {
             "SELECT COUNT(*) FROM SYS.ALL_INDEXES WHERE OWNER=? AND INDEX_NAME=?",
             t.schema,
             name)) {
-          String actual =
-              scalar(
-                  c,
-                  "SELECT INDEXDEF(OBJECT_ID,1) FROM SYS.ALL_OBJECTS WHERE OWNER=? AND OBJECT_NAME=? AND OBJECT_TYPE='INDEX'",
-                  t.schema,
-                  name);
+          String actual = Export.ddl(c, "INDEX", t.schema, name);
           check(ddl.equals(indexDdl(actual, name, t)), "目标索引 " + name + " 的定义与源库不一致");
         } else {
           statements.add(ddl);

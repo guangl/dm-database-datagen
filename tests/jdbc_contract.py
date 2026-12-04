@@ -59,6 +59,12 @@ with tempfile.TemporaryDirectory() as work:
         execute(cli + ["--sql","SELECT * FROM T","--apply"], failure=detail, FIXTURE_MODE=mode)
     result = json.loads(execute(jdbc + ["export", "--sql","SELECT * FROM T"], FIXTURE_MODE="foreign"))
     assert len(result["tables"]) == 2 and result["tables"][0]["foreign_keys"][0]["columns"] == ["K"]
+    result = json.loads(execute(jdbc + ["export", "--sql", "SELECT * FROM T"],
+                                FIXTURE_MODE="unsupported-index-stats"))
+    index = result["tables"][0]["indexes"][0]
+    assert index["name"] == "IX" and index.get("sample_rows") is None
+    execute(jdbc + ["export", "--sql", "SELECT * FROM T"], failure="APP.T 失败: permission denied",
+            FIXTURE_MODE="denied-ddl")
     for query, message in [("SELECT * FROM T WHERE K=?", "查询参数"),("update T set K=1","SELECT"),
                            ("SELECT * FROM T FOR UPDATE","只读"),("SELECT FROM","解析")]:
         execute(jdbc + ["export","--sql",query], failure=message)

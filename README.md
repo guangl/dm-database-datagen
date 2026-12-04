@@ -70,12 +70,27 @@ datagen from-sql --snapshot snapshot.json --scale 0.1 --max-rows 5000 --apply -o
 datagen from-sql --sql-file query.sql --scale 0.1 --max-rows 5000 --apply -o result.json
 ```
 
-- **采集。** 支持单条只读 SELECT，包括 JOIN、WITH 和子查询。未限定的表名使用源连接的当前模式。源账号需要能解释查询，读取相关表的目录视图和已有统计，并调用达梦的 `TABLEDEF`、`INDEXDEF` 及 `DBMS_STATS` 统计展示接口。程序也会沿外键找到查询未直接引用的父表。
+- **采集。** 支持单条只读 SELECT，包括 JOIN、WITH 和子查询。未限定的表名使用源连接的当前模式。程序也会沿外键找到查询未直接引用的父表。
 - **规模和分布。** 默认每表最多 10,000 行。`--scale` 调整行数，`--seed` 控制可重复生成的顺序。生成器利用列的不同值数、空值数、值域和索引组合基数，并按主外键构造关联。有完整频率直方图的普通列会按桶频数分配值，例如保留冷热状态码的比例。报告包含查询常量和统计端点，可出现真实业务值。源表缺少行数统计时，预览仍输出定义及计划，并在 `generation_error` 中说明原因。可用 `--fallback-rows 1000` 指定该表缩放前的估计行数。
-- **写入。** 测试账号需能创建或访问同名模式、创建表和索引、写入数据并收集统计。程序验证源库与目标库的数据库标识，按源 DDL 建立缺少的对象，复用定义匹配的空表。源 DDL 引用的自定义表空间需已在测试库配置。已有数据的表会使写入停止。
+- **写入。** 程序验证源库与目标库的数据库标识，按源 DDL 建立缺少的对象，复用定义匹配的空表。源 DDL 引用的自定义表空间需已在测试库配置。已有数据的表会使写入停止。
 - **结果。** 数据在同一事务内写入，提交前逐表核对行数。数据写入失败会回滚该事务，已经创建的空对象可在修正问题后复用。成功后重新收集目标统计，并用同一条 SQL 获取目标预估执行计划。`source_plan` 与 `target_plan` 都包含列名和计划节点，方便核对连接方式、索引和估算行数。
 
 当前生成器支持普通基表的常用数值、字符、日期和时间类型。有绑定参数的 SQL 需填入本次测试的具体值。虚拟列、自引用或循环外键等暂不支持的结构会在预览报告中说明。CHECK 条件由测试库在写入时校验。统计拟合、行数缩放和测试库配置都会影响执行计划。
+
+### 源端和目的端需要什么权限
+
+从 SQL 采集或预览时使用源端账号。用已有快照运行 `from-sql --snapshot` 预览时，两端均无需连接。加上 `--apply` 后才连接目的端；用快照写入时只需目的端账号。两端均无需直接查询 `SYS.ALL_TABLES`。
+
+| 场景 | 账号需要具备的权限或能力 |
+| --- | --- |
+| 源端采集 | 可登录，对 SQL 涉及的基表和沿外键引用的父表有整表 `SELECT` 权限，能对原 SQL 执行 `EXPLAIN FOR`。能调用 `DBMS_METADATA.GET_DDL` 读取这些表和独立索引的定义，并调用 `DBMS_STATS.TABLE_STATS_SHOW`、`COLUMN_STATS_SHOW`、`INDEX_STATS_SHOW` 读取已有统计。 |
+| 目的端复用已有空表和索引 | 可登录，能查看相关对象并用 `DBMS_METADATA.GET_DDL` 核对定义；对每张目标表有 `SELECT`、`INSERT` 权限，能执行 `LOCK TABLE … IN EXCLUSIVE MODE NOWAIT`。有自增列时还要能执行 `SET IDENTITY_INSERT`。 |
+| 目的端自动补建对象 | 模式缺失时需要 `CREATE SCHEMA`。在账号自己的模式下，缺表时需要 `CREATE TABLE`，缺独立索引时需要 `CREATE INDEX`。跨用户模式建对象时须具备该模式的相应建对象权限；涉及其他所有者的外键父表时，还要核对父表上的 `REFERENCES` 权限。 |
+| 目的端写入后 | 能对目标表执行 `DBMS_STATS.GATHER_TABLE_STATS` 并对原 SQL 执行 `EXPLAIN FOR`；需要切换到源 SQL 的默认模式时，能执行 `SET SCHEMA`。统计收集和执行计划在数据提交后运行。 |
+
+**目录视图。** 源端需能查询 `SYS.ALL_TAB_COLUMNS`、`SYS.ALL_TAB_COLS`、`SYS.ALL_INDEXES`、`SYS.ALL_IND_COLUMNS`、`SYS.ALL_CONSTRAINTS` 和 `SYS.ALL_CONS_COLUMNS`。解析当前模式下的 `DUAL` 时还会查询 `SYS.ALL_SYNONYMS` 和 `SYS.ALL_OBJECTS`。目的端使用 `SYS.ALL_OBJECTS` 和 `SYS.ALL_INDEXES` 检查对象是否存在。
+
+**跨模式 DDL。** 建议用表所有者账号采集。用其他账号时，可先以该账号执行 `SELECT DBMS_METADATA.GET_DDL('TABLE','表名','模式名')`，有独立索引时再用 `'INDEX'` 和索引名核对。DM8 实测中，仅获跨模式表 `SELECT` 的账号能读取统计，但读取 DDL 返回权限不足。[达梦 DBMS_METADATA 文档](https://eco.dameng.com/document/dm/zh-cn/pm/dbms_metadata-package)、[DBMS_STATS 文档](https://eco.dameng.com/document/dm/zh-cn/pm/dbms_stats-package)、[权限管理文档](https://eco.dameng.com/document/dm/zh-cn/pm/discretionary-access-control)
 
 ## 使用 dameng-cli
 
