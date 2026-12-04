@@ -20,19 +20,14 @@ import java.util.Set;
  * Captures the optimizer metadata and schema needed to generate data without a source connection.
  */
 final class Export {
-  private static final String TABLE_STATS =
-      "SELECT NUM_ROWS,BLOCKS FROM SYS.ALL_TABLES WHERE OWNER=? AND TABLE_NAME=?";
   private static final String COLUMNS =
       "SELECT c.COLUMN_NAME, c.DATA_TYPE, COALESCE(NULLIF(c.CHAR_LENGTH,0),c.DATA_LENGTH), "
           + "c.DATA_PRECISION,c.DATA_SCALE,c.NULLABLE, "
-          + "CASE WHEN c.COLUMN_ID-1=SF_GET_IDENTITY_COLID(o.OBJECT_ID) THEN 1 ELSE 0 END, "
-          + "v.VIRTUAL_COLUMN,c.NUM_DISTINCT,c.NUM_NULLS,c.SAMPLE_SIZE "
-          + "FROM SYS.ALL_TAB_COLUMNS c JOIN SYS.ALL_TAB_COLS v ON "
+          + "v.VIRTUAL_COLUMN FROM SYS.ALL_TAB_COLUMNS c JOIN SYS.ALL_TAB_COLS v ON "
           + "v.OWNER=c.OWNER AND v.TABLE_NAME=c.TABLE_NAME AND v.COLUMN_NAME=c.COLUMN_NAME "
-          + "JOIN SYS.ALL_OBJECTS o ON o.OWNER=c.OWNER AND o.OBJECT_NAME=c.TABLE_NAME "
-          + "AND o.OBJECT_TYPE='TABLE' WHERE c.OWNER=? AND c.TABLE_NAME=? ORDER BY c.COLUMN_ID";
+          + "WHERE c.OWNER=? AND c.TABLE_NAME=? ORDER BY c.COLUMN_ID";
   private static final String INDEXES =
-      "SELECT i.INDEX_NAME,i.UNIQUENESS,c.COLUMN_NAME,c.DESCEND,i.SAMPLE_SIZE, "
+      "SELECT i.INDEX_NAME,i.UNIQUENESS,c.COLUMN_NAME,c.DESCEND, "
           + "CASE WHEN i.GENERATED='Y' OR EXISTS(SELECT 1 FROM SYS.ALL_CONSTRAINTS k "
           + "WHERE k.INDEX_OWNER=i.OWNER AND k.INDEX_NAME=i.INDEX_NAME "
           + "AND k.CONSTRAINT_TYPE IN ('P','U')) THEN 0 ELSE 1 END "
@@ -114,10 +109,22 @@ final class Export {
   private static TableInfo table(Connection db, Name name) throws SQLException {
     TableInfo t = new TableInfo();
     t.name = name;
-    List<String> stats = one(db, TABLE_STATS, name.schema, name.name);
-    t.rows = number(stats, 0);
-    t.blocks = number(stats, 1);
-    t.ddl = required(one(db, "SELECT TABLEDEF(?,?) FROM DUAL", name.schema, name.name), 0);
+    t.ddl = ddl(db, "TABLE", name.schema, name.name);
+    List<String> stats =
+        statsRow(stats(db, "CALL DBMS_STATS.TABLE_STATS_SHOW(?,?)", name.schema, name.name));
+    if (stats != null) {
+      t.rows = number(stats, 0);
+      t.blocks = number(stats, 1);
+    }
+    Set<String> identities = new HashSet<>();
+    String qualified = Apply.quote(name.schema) + "." + Apply.quote(name.name);
+    try (PreparedStatement stmt = db.prepareStatement("SELECT * FROM " + qualified + " WHERE 1=0");
+        ResultSet rs = stmt.executeQuery()) {
+      ResultSetMetaData md = rs.getMetaData();
+      for (int i = 1; i <= md.getColumnCount(); i++) {
+        if (md.isAutoIncrement(i)) identities.add(md.getColumnName(i));
+      }
+    }
     for (List<String> r : first(query(db, COLUMNS, name.schema, name.name)).rows) {
       ColumnInfo c = new ColumnInfo();
       c.name = required(r, 0);
@@ -126,18 +133,18 @@ final class Export {
       c.precision = number(r, 3);
       c.scale = number(r, 4);
       c.nullable = "Y".equals(r.get(5));
-      c.identity = "1".equals(r.get(6));
-      c.virtual_column = "YES".equals(r.get(7));
-      c.sample_distinct = number(r, 8);
-      c.sample_nulls = number(r, 9);
-      c.sample_rows = number(r, 10);
-      c.nulls = estimateNulls(t.rows, c.sample_rows, c.sample_nulls);
-      c.distinct =
-          estimateDistinct(t.rows, c.sample_rows, c.sample_nulls, c.nulls, c.sample_distinct);
-      if (c.distinct != null && c.distinct > 0) {
-        List<Data> sets =
-            query(db, "CALL DBMS_STATS.COLUMN_STATS_SHOW(?,?,?)", name.schema, name.name, c.name);
-        List<String> range = single(first(sets));
+      c.identity = identities.contains(c.name);
+      c.virtual_column = "YES".equals(r.get(6));
+      List<Data> sets =
+          stats(db, "CALL DBMS_STATS.COLUMN_STATS_SHOW(?,?,?)", name.schema, name.name, c.name);
+      List<String> range = statsRow(sets);
+      if (range != null) {
+        c.sample_distinct = number(range, 0);
+        c.sample_nulls = number(range, 3);
+        c.sample_rows = number(range, 5);
+        c.nulls = estimateNulls(t.rows, c.sample_rows, c.sample_nulls);
+        c.distinct =
+            estimateDistinct(t.rows, c.sample_rows, c.sample_nulls, c.nulls, c.sample_distinct);
         c.low = range.get(1);
         c.high = range.get(2);
         if ("FREQUENCY".equals(range.get(6)) && sets.size() > 1) {
@@ -183,19 +190,10 @@ final class Export {
         idx = new IndexInfo();
         idx.name = key;
         idx.unique = "UNIQUE".equals(r.get(1));
-        if ("1".equals(r.get(5))) {
-          idx.ddl =
-              required(
-                  one(
-                      db,
-                      "SELECT INDEXDEF(OBJECT_ID,1) FROM SYS.ALL_OBJECTS "
-                          + "WHERE OWNER=? AND OBJECT_NAME=? AND OBJECT_TYPE='INDEX'",
-                      name.schema,
-                      key),
-                  0);
-        }
-        if (r.get(4) != null) {
-          List<String> s = one(db, "CALL DBMS_STATS.INDEX_STATS_SHOW(?,?)", name.schema, key);
+        if ("1".equals(r.get(4))) idx.ddl = ddl(db, "INDEX", name.schema, key);
+        List<String> s =
+            statsRow(stats(db, "CALL DBMS_STATS.INDEX_STATS_SHOW(?,?)", name.schema, key));
+        if (s != null) {
           idx.blevel = number(s, 0);
           idx.leaf_blocks = number(s, 1);
           idx.sample_distinct = number(s, 2);
@@ -211,6 +209,30 @@ final class Export {
       }
     }
     return indexes;
+  }
+
+  static String ddl(Connection db, String kind, String schema, String name) throws SQLException {
+    try {
+      return required(one(db, "SELECT DBMS_METADATA.GET_DDL(?,?,?)", kind, name, schema), 0);
+    } catch (SQLException ex) {
+      throw new SQLException(
+          "DBMS_METADATA.GET_DDL 读取 " + kind + " " + schema + "." + name + " 失败: " + ex.getMessage(),
+          ex);
+    }
+  }
+
+  private static List<Data> stats(Connection db, String sql, String... params) throws SQLException {
+    try {
+      return query(db, sql, params);
+    } catch (SQLException ex) {
+      // DM8 reports unsupported statistics for objects such as virtual foreign-key indexes.
+      if (ex.getErrorCode() == -7090) return Collections.emptyList();
+      throw ex;
+    }
+  }
+
+  private static List<String> statsRow(List<Data> sets) throws SQLException {
+    return sets.isEmpty() || first(sets).rows.isEmpty() ? null : single(first(sets));
   }
 
   private static Long estimateNulls(Long total, Long sample, Long observed) {

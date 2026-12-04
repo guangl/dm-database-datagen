@@ -131,11 +131,11 @@ public final class JdbcLive {
   }
 
   private void load(Schema src, Schema dst) throws Exception {
-    src.run("CREATE TABLE {s}.P (ID INT PRIMARY KEY)");
+    src.run("CREATE TABLE {s}.P (ID INT IDENTITY PRIMARY KEY)");
     src.run(
         "CREATE TABLE {s}.C (ID INT PRIMARY KEY, PID INT NOT NULL REFERENCES {s}.P(ID), CODE INT NOT NULL, GRP INT)");
     src.run("CREATE UNIQUE INDEX {s}.C_CODE ON {s}.C(CODE)");
-    for (int i = 1; i <= 6; i++) src.run("INSERT INTO {s}.P VALUES (" + i + ")");
+    for (int i = 1; i <= 6; i++) src.run("INSERT INTO {s}.P DEFAULT VALUES");
     for (int i = 1; i <= 24; i++) {
       src.run(
           "INSERT INTO {s}.C VALUES ("
@@ -166,6 +166,14 @@ public final class JdbcLive {
         queryFile.toString(),
         "--out",
         snapshot);
+    JsonNode exported = Main.JSON.readTree(new File(snapshot));
+    for (JsonNode table : exported.path("tables")) {
+      if (table.path("name").path("name").asText().equals("P")) {
+        JsonNode id = table.path("columns").get(0);
+        check(id.path("identity").asBoolean() && id.path("sample_distinct").asInt() == 6,
+            "identity and column statistics for P.ID");
+      }
+    }
     JsonNode preview =
         Main.JSON.readTree(
             process(true, true, cli, "from-sql", "--snapshot", snapshot, "--scale", "0.5"));
@@ -183,7 +191,7 @@ public final class JdbcLive {
             && rows.get(0).path("rows").asInt() == 3
             && rows.get(1).path("rows").asInt() == 12,
         rows.toString());
-    dst.count("SELECT COUNT(*) FROM SYS.ALL_TABLES WHERE OWNER='{s}'", 0);
+    dst.count("SELECT COUNT(*) FROM SYS.ALL_OBJECTS WHERE OWNER='{s}' AND OBJECT_TYPE='TABLE'", 0);
     if (File.separatorChar == '\\') {
       windowsSqlFile("SELECT ID AS \"编号\" FROM " + src.name + ".C");
     }
