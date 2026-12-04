@@ -81,3 +81,29 @@ fn rejects_an_unknown_version_and_incomplete_metadata() -> Result<()> {
     assert!(String::from_utf8_lossy(&result.stderr).contains("缺少表"));
     Ok(())
 }
+
+#[test]
+fn inconsistent_metadata_fails_before_generation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("snapshot.json");
+    let base: Value = serde_json::from_slice(&fs::read(EXAMPLE)?)?;
+    for (pointer, replacement, message) in [
+        ("/default_schema", "".into(), "默认模式"),
+        (
+            "/source_plan/rows",
+            serde_json::json!([]),
+            "源执行计划不完整",
+        ),
+        ("/roots", serde_json::json!([]), "基表列表"),
+        ("/tables/0/columns", serde_json::json!([]), "列为空或重复"),
+        ("/tables/0/ddl", "".into(), "DDL"),
+    ] {
+        let mut data = base.clone();
+        *data.pointer_mut(pointer).unwrap() = replacement;
+        fs::write(&path, serde_json::to_vec(&data)?)?;
+        let result = preview(&path)?;
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(message));
+    }
+    Ok(())
+}

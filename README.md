@@ -49,7 +49,7 @@ $env:DM_SOURCE_JDBC_PASSWORD = 'source_password'
 java -jar datagen-jdbc.jar export --sql-file query.sql --out snapshot.json
 ```
 
-将 `snapshot.json` 交给 Rust。这个 UTF-8 文件包含版本、原始 SQL、默认模式、源库标识、基表及其依赖的 DDL、统计信息和源执行计划。可将文件复制到测试环境，只用 `datagen` 在本地预览预计生成的行数。仓库附有一份从示例数据实际导出的[订单快照](tests/fixtures/orders.snapshot.json)。
+将 `snapshot.json` 交给 Rust。这个 UTF-8 文件包含版本、原始 SQL、默认模式、源库标识、基表及其依赖的 DDL、统计信息和源执行计划。该文件可能含业务原值。生产数据禁止出域时请在生产域内保管，并使用下文的 `repro pack`。在允许访问原始快照的环境可用 `datagen` 在本地预览预计生成的行数。仓库附有一份从示例数据实际导出的[订单快照](tests/fixtures/orders.snapshot.json)。
 
 ```powershell
 datagen from-sql --snapshot snapshot.json --scale 0.1 --max-rows 5000 -o preview.json
@@ -149,3 +149,46 @@ cargo package --locked
 GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 Windows x64、x86 和 ARM64。Windows 验证 cmd.exe、Windows PowerShell 5.1、PowerShell 7 和安装器；Linux 验证 Shell 与安装器，x86_64 Linux 还使用真实的 `dm` 安装并调用插件。
 
 首次发布前，在 GitHub 仓库 **Settings → Pages → Source** 选择 **GitHub Actions**，并设置仓库 Actions secret `CARGO_REGISTRY_TOKEN`，供发布任务访问 crates.io。推送与 Cargo 版本匹配的标签（如 `v0.1.0`）后，工作流会将六个平台的二进制、JDBC JAR 和 `SHA256SUMS` 上传到 GitHub Releases，并发布 crate。默认分支的 `docs/` 更新会触发 Pages 部署。维护步骤见[贡献指南](CONTRIBUTING.md)。
+
+## 生产数据留在域内的双表查询复现
+
+`datagen repro` 首版适用于父表上两个类别列的等值过滤，以及单列主键到明细外键的一对多连接。父键必须唯一且非空，明细全部关联父记录。两侧分别准备布局文件，索引按相同角色顺序填写。下面是一个测试侧布局示例。
+
+```json
+{
+  "parent": {"schema":"LAB","name":"ORDERS"},
+  "child": {"schema":"LAB","name":"ITEMS"},
+  "parent_id":"ID", "child_id":"ID", "foreign_key":"ORDER_ID",
+  "filter_a":"TENANT", "filter_b":"STATUS",
+  "indexes":["IX_TENANT_STATUS","IX_ORDER_ID"]
+}
+```
+
+1. 生产和测试侧分别给 JDBC export 指定本侧布局，仅查询父表关联键、明细外键和两个过滤列的列统计。明细主键用于生成测试行。执行以下命令生成分布查询，再用故障参数绑定 `:a` 和 `:b`，将结果保存为 JSON 对象数组，例如 `[{"a":1,"b":1,"fanout":5,"parents":20}]`。这行表示两个条件都命中的父记录有 20 条，每条关联 5 条明细。类别 0 表示 NULL，1 表示命中，其余编号按各列非命中值的顺序分配。查询需要聚合明细和排序，可在同一时点的生产域内副本采集。出现负计数表示存在孤立或空外键，打包会失败。
+
+   ```sh
+   java -jar datagen-jdbc.jar export --sql-file query.sql --repro-layout private-layout.json --out private-snapshot.json
+   datagen repro profile --layout private-layout.json -o profile.sql
+   datagen repro pack --layout private-layout.json --snapshot private-snapshot.json --groups groups.json -o case.json
+   ```
+
+2. 有历史执行计划时给 pack 加 `--incident-plan plan.json`，格式与快照的 `source_plan` 相同。默认使用采集时的 EXPLAIN。可选的 `--runtime metrics.json` 接受按该执行计划节点顺序排列的对象数组，每个对象支持 `actual_rows`、`elapsed_us`、`spill_bytes`，未知值留空。历史计划与采集时统计可能来自不同时间，应在事故记录中注明。仅将经过出域审查的 case.json 交给测试侧；复现包保留精确计数，包括小分组和热点频次。SQL、DDL、端点、参数、连接信息、计划谓词和对象原名留在域内。未知算子会终止打包。
+
+3. 测试侧按经审查的结构建立空表和索引，核对 DM 构建、会话参数、数据类型及分区。脚本仅写布局中的五个列角色，键从 1 开始，类别写入合成整数或 NULL。目标列应能容纳这些数值，其他必填列需要默认值。当前按数值顺序验证编码，仅适合相应的数值型测试列。执行时在专用空库启用遇错即停；DM 收集统计可提交事务，失败重试前需重新准备空表。
+
+   ```sh
+   datagen repro sql --case case.json --layout test-layout.json -o load.sql
+   datagen repro profile --layout test-layout.json -o verify-distribution.sql
+   ```
+
+   默认在装载完成后收集表级统计，然后仅对布局指定的关联列和过滤列逐列调用 `SP_COL_STAT_INIT`。可在 sql 命令加 `--stats-after 1000`，在前 1000 条父记录及其明细装入后收集一次，再装载剩余数据。该方式用于模拟旧统计，装载顺序由分组决定。测试期间控制自动统计刷新，并用快照回读检验。它不能自动还原历史采样结果或物理页布局。
+
+4. 在测试库执行 load.sql，用两个合成参数 `1` 执行 verify-distribution.sql 并导出 test-groups.json。将原查询和绑定参数在域内改写为经审查的测试等价版本，保持投影、谓词、索引与参数类型。用 JDBC export 加 `--repro-layout test-layout.json` 采集测试查询的快照。按需把测试运行指标传给 compare。
+
+   ```sh
+   datagen repro compare --case case.json --layout test-layout.json --snapshot test-snapshot.json --groups test-groups.json -o comparison.json
+   ```
+
+报告比较组合分布、表行数和块数、两个关联列和两个过滤列的不同值数、空值数和桶频数，以及映射索引的不同键数、叶块数和层数。桶频数按大小比较；两个未知值也可能相等。计划按位置对照层级、算子、表和索引角色、扫描方向及估算行数。报告中的空差异仅覆盖这些字段；仍需核对谓词、分区裁剪和故障时的运行证据。范围条件、多表链、绑定敏感游标的自动重放，以及宕机根因判定均超出当前版本范围。
+
+离线回归可运行 `cargo build --locked` 和 `python3 tests/repro_roundtrip.py target/debug/datagen`。回归使用 SQLite 验证分布 SQL 往返，达梦专用统计过程需另在 DM 测试实例验收。
