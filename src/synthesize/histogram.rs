@@ -1,3 +1,4 @@
+use super::{Generator, Rank};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -51,4 +52,48 @@ pub(super) fn apportion(
             (end, value)
         })
         .collect()
+}
+
+impl Generator<'_> {
+    pub(super) fn prepare_histograms(&mut self) {
+        for (t, p) in self.tables.iter().zip(&mut self.plans) {
+            for (c, plan) in t.columns.iter().zip(&mut p.columns) {
+                if c.histogram.is_empty()
+                    || plan.protected
+                    || matches!(plan.rank, Rank::First { .. } | Rank::Following { .. })
+                {
+                    continue;
+                }
+                if plan.card > c.histogram.len() {
+                    self.warnings.push(format!(
+                        "{} 列 {} 样本直方图仅包含 {} 种值，小于目标基数 {}，已按目标基数生成",
+                        t.name,
+                        c.name,
+                        c.histogram.len(),
+                        plan.card
+                    ));
+                    continue;
+                }
+                let mut weights = Vec::new();
+                for bucket in &c.histogram {
+                    let Some(value) = plan.domain.bucket(c, &bucket.value) else {
+                        break;
+                    };
+                    if bucket.count == 0 {
+                        break;
+                    }
+                    weights.push((value, bucket.count));
+                }
+                if weights.len() != c.histogram.len() {
+                    self.warnings.push(format!(
+                        "{} 列 {} 的直方图包含无法转换的值，已回退到列基数和边界",
+                        t.name, c.name
+                    ));
+                    continue;
+                }
+                plan.histogram =
+                    apportion(weights, p.count - plan.nulls, plan.card, &plan.literals);
+            }
+        }
+    }
 }

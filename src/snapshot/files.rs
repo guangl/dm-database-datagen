@@ -1,56 +1,16 @@
-use std::{
-    fs::File,
-    io::{BufReader, Read},
-    path::Path,
-};
+use std::{fs::File, io::Read, path::Path};
 
 use anyhow::{Context, Result, ensure};
-use serde::de::DeserializeOwned;
+use serde::Deserialize;
 
-use super::{ExecutionPlan, FORMAT_VERSION, Snapshot, model::Table};
+use super::{ExecutionPlan, Snapshot, SourceQuery, resolve_dual};
+use crate::{
+    files::{csv_reader, extension, json},
+    model::{Table, TableName},
+    query,
+};
 
-pub(crate) fn extension(path: &Path, value: &str) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case(value))
-}
-
-pub(crate) fn json<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let file = File::open(path).with_context(|| format!("打开 {} 失败", path.display()))?;
-    serde_json::from_reader(BufReader::new(file))
-        .with_context(|| format!("读取 {} 失败", path.display()))
-}
-
-fn csv_reader(input: impl Read) -> csv::Reader<impl Read> {
-    csv::ReaderBuilder::new()
-        .trim(csv::Trim::All)
-        .from_reader(input)
-}
-
-pub(crate) fn records<T: DeserializeOwned>(path: &Path, fields: &[&str]) -> Result<Vec<T>> {
-    if !extension(path, "csv") {
-        return json(path);
-    }
-    let result = || -> Result<Vec<T>> {
-        let mut reader = csv_reader(File::open(path)?);
-        let names = reader
-            .headers()?
-            .iter()
-            .map(str::to_ascii_lowercase)
-            .collect::<csv::StringRecord>();
-        ensure!(
-            names.len() == fields.len()
-                && fields
-                    .iter()
-                    .all(|key| names.iter().any(|name| name == *key)),
-            "CSV 表头需要 {}",
-            fields.join(",")
-        );
-        reader.set_headers(names);
-        Ok(reader.deserialize().collect::<Result<_, _>>()?)
-    };
-    result().with_context(|| format!("读取 {} 失败", path.display()))
-}
+const FORMAT_VERSION: u32 = 1;
 
 impl ExecutionPlan {
     fn csv(input: impl Read) -> Result<Self> {
@@ -94,7 +54,7 @@ impl ExecutionPlan {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TomlSnapshot {
     source: String,
@@ -104,29 +64,53 @@ struct TomlSnapshot {
     tables: Vec<Table>,
 }
 
+#[derive(Deserialize)]
+struct JsonSnapshot {
+    format_version: u32,
+    source_db_id: String,
+    default_schema: String,
+    sql: String,
+    roots: Vec<TableName>,
+    tables: Vec<Table>,
+    source_plan: ExecutionPlan,
+}
+
 impl Snapshot {
     pub(crate) fn from_file(path: &Path) -> Result<Self> {
-        if !extension(path, "toml") {
-            return json(path);
+        if extension(path, "toml") {
+            return Self::from_toml(path)
+                .with_context(|| format!("读取 TOML 快照 {} 失败", path.display()));
         }
-        let load = || -> Result<Self> {
-            let input: TomlSnapshot = toml::from_str(&std::fs::read_to_string(path)?)?;
-            let mut roots = crate::query::analyze(&input.sql, &input.schema)?.tables;
-            roots.retain(|t| {
-                t.name != "DUAL"
-                    || t.schema != input.schema
-                    || input.tables.iter().any(|table| table.name == *t)
-            });
-            Ok(Snapshot {
-                format_version: FORMAT_VERSION,
-                source_db_id: input.source,
-                default_schema: input.schema,
+        let input: JsonSnapshot = json(path)?;
+        ensure!(
+            input.format_version == FORMAT_VERSION,
+            "不支持快照版本 {}，需要版本 {FORMAT_VERSION}",
+            input.format_version
+        );
+        Ok(Self {
+            source_db_id: input.source_db_id,
+            default_schema: input.default_schema,
+            query: SourceQuery::Exported {
                 sql: input.sql,
-                roots,
-                tables: input.tables,
-                source_plan: ExecutionPlan::csv(input.plan.as_bytes())?,
-            })
-        };
-        load().with_context(|| format!("读取 TOML 快照 {} 失败", path.display()))
+                roots: input.roots,
+            },
+            tables: input.tables,
+            source_plan: input.source_plan,
+        })
+    }
+
+    fn from_toml(path: &Path) -> Result<Self> {
+        let input: TomlSnapshot = toml::from_str(&std::fs::read_to_string(path)?)?;
+        let mut query = query::analyze(&input.sql, &input.schema)?;
+        resolve_dual(&mut query, &input.schema, |name| {
+            input.tables.iter().any(|table| &table.name == name)
+        });
+        Ok(Self {
+            source_db_id: input.source,
+            default_schema: input.schema,
+            query: SourceQuery::Parsed(query),
+            tables: input.tables,
+            source_plan: ExecutionPlan::csv(input.plan.as_bytes())?,
+        })
     }
 }
