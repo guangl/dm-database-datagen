@@ -791,6 +791,7 @@ fn invalid_time_buckets_fall_back_without_panicking_or_truncating() {
         ("TIME", "00:00:00.000000001"),
         ("TIMESTAMP", "2026-01-01 00:00:00.1234567"),
         ("TIMESTAMP", "2025-12-31 23:59:60"),
+        ("TIMESTAMP", "2025-02-29"),
         ("DATE", "0000-01-01"),
     ] {
         let mut col = number("X", 1);
@@ -817,4 +818,298 @@ fn full_width_numeric_text_range_saturates_capacity() {
     let (domain, _) = Domain::new(&col, 3).unwrap();
     assert_eq!(domain.capacity(), usize::MAX);
     assert_eq!(domain.value(2, 3), u128::MAX.to_string());
+}
+
+fn reference(table: &str, column: &str) -> ColumnRef {
+    ColumnRef {
+        table: name(table),
+        column: column.into(),
+    }
+}
+
+#[test]
+fn invalid_type_parameters_and_float_ranges_are_diagnosed() {
+    for (kind, low, high, reason) in [
+        ("TIMESTAMP(3) WITH TIME ZONE", None, None, "类型后缀"),
+        ("INT(3)", None, None, "类型参数"),
+        ("DECIMAL(39,0)", None, None, "精度"),
+        ("NUMERIC(20,-39)", None, None, "小数位"),
+        ("REAL", Some("0"), Some("1e40"), "浮点上下界"),
+        ("DOUBLE", Some("10"), Some("1"), "浮点上下界"),
+    ] {
+        let c = Column {
+            data_type: kind.into(),
+            low: low.map(str::to_owned),
+            high: high.map(str::to_owned),
+            ..Default::default()
+        };
+        let err = Domain::new(&c, 2).unwrap_err();
+        assert!(err.to_string().contains(reason), "{kind}: {err}");
+    }
+    let c = number("X", 1);
+    let (d, _) = Domain::new(&c, 1).unwrap();
+    assert!(d.accepts(&c, "0.000e-500"));
+    assert!(!d.accepts(&c, "1.000e-500"));
+}
+
+#[test]
+fn histogram_can_exhaust_a_donor_without_removing_a_category() {
+    let weights = vec![("common".into(), 99), ("rare".into(), 1)];
+    assert_eq!(
+        histogram::apportion(weights, 2, 2, &[]),
+        vec![(1, "common".into()), (2, "rare".into())]
+    );
+}
+
+#[test]
+fn foreign_key_planning_reports_missing_or_shared_columns() {
+    let mut p = table("P", 3, vec![number("ID", 3)]);
+    p.primary_key = vec!["ID".into()];
+    let mut c = table("C", 6, vec![number("K", 3), number("Y", 3)]);
+    let fk = ForeignKey {
+        columns: vec!["K".into()],
+        parent: p.name.clone(),
+        parent_columns: p.primary_key.clone(),
+    };
+    let mut missing = fk.clone();
+    missing.parent = name("UNKNOWN");
+    let mut bad_column = fk.clone();
+    bad_column.parent_columns = vec!["UNKNOWN".into()];
+    let mut mismatch = fk.clone();
+    mismatch.columns.push("Y".into());
+    for (keys, reason) in [
+        (vec![missing], "未采集"),
+        (vec![bad_column], "缺少列 UNKNOWN"),
+        (vec![mismatch], "列对不完整"),
+        (vec![fk.clone(), fk], "共享列"),
+    ] {
+        c.foreign_keys = keys;
+        let err = Generator::new(&[c.clone(), p.clone()], 1.0, 10, None, 1, &analysis())
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains(reason), "{err}");
+    }
+}
+
+fn linked_tables() -> [Table; 2] {
+    let mut p = table("P", 4, vec![number("A", 2), number("B", 2)]);
+    p.primary_key = vec!["A".into(), "B".into()];
+    let mut c = table("C", 4, vec![number("X", 2), number("Y", 2), number("Z", 1)]);
+    c.foreign_keys.push(ForeignKey {
+        columns: vec!["X".into(), "Y".into()],
+        parent: p.name.clone(),
+        parent_columns: p.primary_key.clone(),
+    });
+    [p, c]
+}
+
+#[test]
+fn partial_foreign_key_is_not_a_superset_of_the_primary_key() {
+    let mut ts = linked_tables();
+    ts[1].primary_key = vec!["X".into(), "Y".into()];
+    ts[1].unique_keys = vec![vec!["X".into(), "Z".into()]];
+    let result = Generator::new(&ts, 1.0, 10, None, 1, &analysis());
+    assert!(
+        result
+            .err()
+            .is_some_and(|e| e.to_string().contains("部分重叠"))
+    );
+}
+
+#[test]
+fn composite_foreign_key_uses_index_cardinality_and_ignores_partial_hints() {
+    let mut ts = linked_tables();
+    ts[1].indexes.push(Index {
+        columns: vec!["X".into(), "Y".into()],
+        distinct: Some(2),
+        ..Default::default()
+    });
+    let mut a = analysis();
+    a.literals = vec![
+        (reference("C", "X"), "88".into()),
+        (reference("P", "B"), "99".into()),
+    ];
+    let g = Generator::new(&ts, 1.0, 10, None, 2, &a).unwrap();
+    let parents: HashSet<_> = generated(&g, 0).into_iter().collect();
+    let children: HashSet<_> = generated(&g, 1)
+        .into_iter()
+        .map(|r| r[..2].to_vec())
+        .collect();
+    assert_eq!(children.len(), 2);
+    assert!(children.is_subset(&parents));
+    assert!(
+        parents
+            .iter()
+            .flatten()
+            .all(|x| matches!(x.as_deref(), Some("1" | "4")))
+    );
+}
+
+#[test]
+fn incomplete_and_overlapping_indexes_preserve_keys_and_warn_on_low_capacity() {
+    let mut t = table("T", 8, vec![number("ID", 8), number("B", 2)]);
+    t.primary_key = vec!["ID".into()];
+    t.columns[1].data_type = "BIT".into();
+    for columns in [vec![], vec!["ID".into()], vec!["B".into()]] {
+        t.indexes.push(Index {
+            columns,
+            distinct: Some(8),
+            ..Default::default()
+        });
+    }
+    let ts = [t];
+    let g = Generator::new(&ts, 1.0, 10, None, 2, &analysis()).unwrap();
+    let rows = generated(&g, 0);
+    assert_eq!(rows.iter().map(|r| &r[0]).collect::<HashSet<_>>().len(), 8);
+    assert_eq!(rows.iter().map(|r| &r[1]).collect::<HashSet<_>>().len(), 2);
+    assert_eq!(g.warnings().len(), 1);
+    assert!(g.warnings()[0].contains("仅能生成 2 种"));
+}
+
+#[test]
+fn unique_hints_use_complete_histograms_and_preserve_swapped_keys() {
+    let mut t = table("T", 4, vec![number("K", 4), number("U", 4)]);
+    t.unique_keys = vec![vec!["K".into()]];
+    t.indexes.push(Index {
+        unique: true,
+        columns: vec!["U".into()],
+        ..Default::default()
+    });
+    t.columns[0].histogram = ["1", "2", "3", "7"]
+        .into_iter()
+        .map(|v| crate::snapshot::model::Bucket {
+            value: v.into(),
+            count: 1,
+        })
+        .collect();
+    let ts = [t];
+    let mut a = analysis();
+    for value in ["9", "7", "7.00", "1"] {
+        a.literals.push((reference("T", "K"), value.into()));
+    }
+    a.literals.push((reference("T", "U"), "88".into()));
+    let g = Generator::new(&ts, 1.0, 10, None, 1, &a).unwrap();
+    let rows = generated(&g, 0);
+    let keys: HashSet<_> = rows.iter().map(|r| r[0].as_deref().unwrap()).collect();
+    assert_eq!(keys, HashSet::from(["1", "3", "4", "7"]));
+    assert_eq!(rows.iter().map(|r| &r[1]).collect::<HashSet<_>>().len(), 4);
+    assert!(rows.iter().any(|r| r[1].as_deref() == Some("88")));
+}
+
+#[test]
+fn case_only_hint_keeps_the_original_unique_slot() {
+    let mut t = table("T", 4, vec![number("K", 4)]);
+    t.primary_key = vec!["K".into()];
+    t.columns[0].data_type = "VARCHAR(1)".into();
+    t.columns[0].low = Some("0".into());
+    t.columns[0].high = Some("z".into());
+    let mut a = analysis();
+    a.literals = vec![
+        (reference("T", "K"), "0".into()),
+        (reference("T", "K"), "B".into()),
+    ];
+    let ts = [t];
+    let g = Generator::new(&ts, 1.0, 10, None, 1, &a).unwrap();
+    let keys: HashSet<_> = generated(&g, 0)
+        .into_iter()
+        .map(|r| r[0].clone().unwrap())
+        .collect();
+    assert!(keys.contains("B"));
+    assert_eq!(
+        keys.iter()
+            .map(|s| s.to_uppercase())
+            .collect::<HashSet<_>>()
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn ordinary_joins_use_valid_anchors_and_ignore_missing_or_empty_columns() {
+    let mut a = analysis();
+    a.literals.push((reference("T", "MISSING"), "99".into()));
+    for col in ["MISSING", "EMPTY", "X"] {
+        a.equalities
+            .push((reference("T", col), reference("T", "Y")));
+    }
+    let mut t = table(
+        "T",
+        4,
+        vec![number("X", 2), number("Y", 2), number("EMPTY", 0)],
+    );
+    t.columns[0].low = Some("20".into());
+    t.columns[2].nullable = true;
+    t.columns[2].nulls = Some(4);
+    let ts = [t];
+    let g = Generator::new(&ts, 1.0, 10, None, 1, &a).unwrap();
+    let rows = generated(&g, 0);
+    assert!(rows.iter().all(|row| row[2].is_none()));
+    for col in [0, 1] {
+        assert!(rows.iter().any(|row| row[col].as_deref() == Some("20")));
+    }
+}
+
+#[test]
+fn empty_index_metadata_cannot_disable_a_real_unique_key() {
+    let mut t = table("T", 3, vec![number("ID", 2)]);
+    t.columns[0].data_type = "BIT".into();
+    t.primary_key = vec!["ID".into()];
+    t.unique_keys = vec![vec![]];
+    let err = Generator::new(&[t], 1.0, 10, None, 1, &analysis())
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("唯一键"));
+}
+
+#[test]
+fn invalid_time_range_identifies_the_table_and_column() {
+    let mut t = table("EVENTS", 2, vec![number("CREATED", 2)]);
+    t.columns[0].data_type = "TIMESTAMP".into();
+    t.columns[0].low = Some("2025-02-01".into());
+    t.columns[0].high = Some("2025-01-31".into());
+    let err = Generator::new(&[t], 1.0, 10, None, 1, &analysis())
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("EVENTS") && err.to_string().contains("CREATED"));
+    assert!(err.root_cause().to_string().contains("上下界"));
+}
+
+#[test]
+fn unique_foreign_key_checks_the_entire_cycle_once_despite_redundant_indexes() {
+    let mut ts = linked_tables();
+    ts[1].primary_key = vec!["X".into(), "Y".into()];
+    ts[1].unique_keys = vec![vec!["X".into(), "Y".into(), "Z".into()]];
+    ts[1].columns[0].data_type = "TINYINT".into();
+    let g = Generator::new(&ts, 1.0, 10, None, 1, &analysis()).unwrap();
+    assert_eq!(generated(&g, 1).len(), 4);
+    ts[0].columns[0].high = Some("128".into());
+    let err = Generator::new(&ts, 1.0, 10, None, 1, &analysis())
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("外键列 X"));
+}
+
+#[test]
+fn single_column_histograms_do_not_override_multicolumn_index_cardinality() {
+    let mut t = table("T", 8, vec![number("A", 2), number("B", 2)]);
+    t.indexes.push(Index {
+        columns: vec!["A".into(), "B".into()],
+        distinct: Some(4),
+        ..Default::default()
+    });
+    t.columns[0].histogram = ["100", "101"]
+        .into_iter()
+        .map(|v| crate::snapshot::model::Bucket {
+            value: v.into(),
+            count: 4,
+        })
+        .collect();
+    let ts = [t];
+    let g = Generator::new(&ts, 1.0, 10, None, 1, &analysis()).unwrap();
+    let rows = generated(&g, 0);
+    assert!(
+        rows.iter()
+            .all(|r| matches!(r[0].as_deref(), Some("1" | "8")))
+    );
+    assert_eq!(rows.into_iter().collect::<HashSet<_>>().len(), 4);
 }

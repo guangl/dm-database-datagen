@@ -163,3 +163,69 @@ fn nested_qualified_predicates_and_join_alias_visibility() {
     assert!(a.literals.is_empty());
     assert!(analyze("SELECT * FROM T /*!bad*/", "APP").is_err());
 }
+
+#[test]
+fn parenthesized_union_and_hierarchical_queries_visit_their_base_tables() {
+    let union = analyze("(SELECT * FROM t) UNION ALL SELECT * FROM u", "S").unwrap();
+    assert_eq!(names(&union), ["S.T", "S.U"]);
+    let tree = analyze(
+        "SELECT * FROM t START WITH id=1 CONNECT BY PRIOR id=pid",
+        "S",
+    )
+    .unwrap();
+    assert_eq!(names(&tree), ["S.T"]);
+    assert!(DmDialect.supports_connect_by());
+}
+
+#[test]
+fn skips_ambiguous_using_and_non_literal_predicates() {
+    let a = analyze(
+        "SELECT * FROM a JOIN b USING (id) JOIN c USING (seq)
+        WHERE a.n=-a.m AND a.v=+'1' AND cat.s.a.id=2 AND abs(c.x) IN (3,4)",
+        "S",
+    )
+    .unwrap();
+    assert_eq!(a.equalities.len(), 1);
+    assert_eq!(a.equalities[0].0.column, "ID");
+    assert!(a.literals.is_empty());
+}
+
+#[test]
+fn rejects_non_dm_string_and_relation_syntax() {
+    for (sql, reason) in [
+        ("SELECT $$value$$ FROM t", "字符串语法"),
+        ("SELECT * FROM a LEFT SEMI JOIN b ON a.x=b.x", "JOIN 类型"),
+        ("SELECT * FROM TABLE(f(1))", "FROM 表达式"),
+    ] {
+        assert!(
+            analyze(sql, "S").unwrap_err().to_string().contains(reason),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn visitor_rejects_per_query_settings_before_entering_scope() {
+    // Settings belong to other dialects, so exercise the visitor on a parsed AST.
+    let Statement::Query(mut query) = Parser::parse_sql(
+        &sqlparser::dialect::ClickHouseDialect {},
+        "SELECT * FROM t SETTINGS max_threads=2",
+    )
+    .unwrap()
+    .remove(0) else {
+        panic!("expected query")
+    };
+    let mut analyzer = Analyzer {
+        default_schema: "S",
+        scopes: vec![],
+        tables: BTreeSet::new(),
+        equalities: BTreeSet::new(),
+        literals: BTreeSet::new(),
+    };
+    let err = analyzer.enter(&query).unwrap_err();
+    assert!(err.to_string().contains("查询选项"));
+    assert!(analyzer.scopes.is_empty());
+    query.settings = None;
+    analyzer.enter(&query).unwrap();
+    assert_eq!(analyzer.scopes.len(), 1);
+}

@@ -122,15 +122,6 @@ impl TablePlan {
         let mut members: Vec<usize> = cols.iter().map(|&c| self.columns[c].dimension).collect();
         members.sort_unstable();
         members.dedup();
-        // A superset of an already unique key is unique as well.
-        if unique
-            && self
-                .groups
-                .iter()
-                .any(|g| g.target == self.count && g.members.iter().all(|d| members.contains(d)))
-        {
-            return Ok(());
-        }
         let partial = members
             .iter()
             .any(|&d| self.dims[d].columns.iter().any(|c| !cols.contains(c)));
@@ -446,7 +437,9 @@ impl<'a> Generator<'a> {
             );
             keys.sort_by_key(|k| k.len());
             let mut applied: Vec<&Vec<String>> = vec![];
-            for key in keys {
+            // Only a superset of the actual columns is redundant. A dimension
+            // can represent several FK columns, including only part of a key.
+            for key in keys.into_iter().filter(|key| !key.is_empty()) {
                 if applied
                     .iter()
                     .any(|old| old.iter().all(|c| key.contains(c)))
@@ -497,20 +490,21 @@ impl<'a> Generator<'a> {
                     // Ranks repeat after one group cycle. Nulls occupy the suffix.
                     let period = dim.group.map_or(dim.card, |(g, _)| plan.groups[g].target);
                     for ordinal in 0..period.min(plan.count - column.nulls) {
-                        if let Some(value) = self.value(t, ordinal, child_col) {
-                            column
-                                .domain
-                                .check_reference(source, &value)
-                                .map_err(|err| {
-                                    anyhow::anyhow!(
-                                        "{} 外键列 {} 引用 {} 列 {} 时，{err}",
-                                        self.tables[t].name,
-                                        self.tables[t].columns[child_col].name,
-                                        self.tables[parent].name,
-                                        self.tables[parent].columns[parent_col].name
-                                    )
-                                })?;
-                        }
+                        let value = self
+                            .value(t, ordinal, child_col)
+                            .context("非空外键缺少对应的父键值")?;
+                        column
+                            .domain
+                            .check_reference(source, &value)
+                            .map_err(|err| {
+                                anyhow::anyhow!(
+                                    "{} 外键列 {} 引用 {} 列 {} 时，{err}",
+                                    self.tables[t].name,
+                                    self.tables[t].columns[child_col].name,
+                                    self.tables[parent].name,
+                                    self.tables[parent].columns[parent_col].name
+                                )
+                            })?;
                     }
                 }
             }
@@ -686,9 +680,7 @@ impl<'a> Generator<'a> {
             let col = &p.columns[c];
             if p.count > col.nulls {
                 if col.protected {
-                    if let Some(v) = self.value(t, 0, c) {
-                        anchors.push(v);
-                    }
+                    anchors.extend(self.value(t, 0, c));
                 } else {
                     anchors.push(col.domain.value(0, p.dims[col.dimension].card));
                 }

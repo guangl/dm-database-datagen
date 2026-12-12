@@ -141,11 +141,8 @@ fn decimal(s: &str, scale: i32) -> Option<i128> {
             10_i128.checked_pow(u32::try_from(shift).ok()?)?,
         )
     };
-    let abs = if digits.is_empty() {
-        0
-    } else {
-        digits.parse::<i128>().ok()?
-    };
+    // Zero was handled above. Discarding a nonzero digit already failed.
+    let abs = digits.parse::<i128>().ok()?;
     let value = abs.checked_mul(multiplier)?;
     Some(if negative { -value } else { value })
 }
@@ -240,14 +237,19 @@ fn text_code(s: &str, alphabet: &[u8]) -> Option<u128> {
     })
 }
 
-fn text_range(low: &str, high: &str, len: usize) -> Option<TextRange> {
-    if low.len() > len || high.len() > len || low > high {
+fn text_range(low: &str, high: &str, len: usize, distinct: Option<u64>) -> Option<TextRange> {
+    if low.len() > len || high.len() > len {
         return None;
     }
     if low == high {
         return Some(TextRange::Constant(low.into()));
     }
-    if low.len() != high.len() {
+    // With two values the observed endpoints are complete even if the server
+    // collation orders them differently.
+    if distinct == Some(2) {
+        return Some(TextRange::Pair(low.into(), high.into()));
+    }
+    if low > high || low.len() != high.len() {
         return None;
     }
     for &alphabet in &[
@@ -359,20 +361,9 @@ impl Domain {
             let length = parameter("length", col.length, args, default_length)?
                 .min(usize::MAX as u64) as usize;
             ensure!(length > 0, "字符宽度为零");
-            // With NDV=2 the two observed endpoints are the complete domain, for
-            // any character set or collation. They came from this very column.
-            let range = low.zip(high).and_then(|(l, h)| {
-                if l.len() > length || h.len() > length {
-                    return None;
-                }
-                if l == h {
-                    Some(TextRange::Constant(l.into()))
-                } else if col.distinct == Some(2) {
-                    Some(TextRange::Pair(l.into(), h.into()))
-                } else {
-                    text_range(l, h, length)
-                }
-            });
+            let range = low
+                .zip(high)
+                .and_then(|(l, h)| text_range(l, h, length, col.distinct));
             let skipped = (low.is_some() || high.is_some()) && range.is_none();
             return Ok((Self::Text { length, range }, skipped));
         }

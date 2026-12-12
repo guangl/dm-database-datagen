@@ -591,3 +591,6 @@ impl Action {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -48,7 +48,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - name: Enforce 95% Rust line coverage
+      - name: Enforce 100% Rust line and function coverage
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
           rustup component add llvm-tools-preview

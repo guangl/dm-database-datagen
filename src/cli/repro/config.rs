@@ -63,10 +63,8 @@ pub(crate) async fn run(path: &Path, output: Option<PathBuf>) -> Result<()> {
                 snapshot: crate::snapshot::Snapshot::from_file(&snapshot)?,
                 groups: read_groups(&groups)?,
             };
-            Ok(serde_json::to_writer_pretty(
-                out,
-                &pack(data, &config.layout, plan, runtime)?,
-            )?)
+            let case = pack(data, &config.layout, plan, runtime)?;
+            serde_json::to_writer_pretty(out, &case).context("写入复现包失败")
         })
     })
     .await

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgGroup, Args};
 use serde::Serialize;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::{
     cli::write_buffered,
@@ -86,6 +86,31 @@ struct Report {
     target_plan: Option<ExecutionPlan>,
 }
 
+async fn read_sql(
+    sql: Option<String>,
+    file: Option<PathBuf>,
+    mut stdin: impl AsyncRead + Unpin,
+) -> Result<String> {
+    match (sql, file) {
+        (Some(sql), None) => Ok(sql),
+        (None, Some(path)) if path == Path::new("-") => {
+            let mut bytes = Vec::new();
+            stdin
+                .read_to_end(&mut bytes)
+                .await
+                .context("从标准输入读取 SQL 失败")?;
+            decode_sql(bytes)
+        }
+        (None, Some(path)) => {
+            let bytes = tokio::fs::read(&path)
+                .await
+                .with_context(|| format!("读取 SQL 文件 {} 失败", path.display()))?;
+            decode_sql(bytes).with_context(|| format!("解码 SQL 文件 {} 失败", path.display()))
+        }
+        _ => bail!("需要 --sql、--sql-file 或 --snapshot"),
+    }
+}
+
 pub async fn run(options: Options, file: Option<std::fs::File>) -> Result<()> {
     ensure!(
         options.scale.is_finite() && options.scale > 0.0,
@@ -93,25 +118,7 @@ pub async fn run(options: Options, file: Option<std::fs::File>) -> Result<()> {
     );
     ensure!(options.max_rows > 0, "--max-rows 必须大于零");
     let Some(ref snapshot_path) = options.snapshot else {
-        let sql = match (options.sql, options.sql_file) {
-            (Some(sql), None) => sql,
-            (None, Some(path)) if path == Path::new("-") => {
-                let mut bytes = Vec::new();
-                tokio::io::stdin()
-                    .read_to_end(&mut bytes)
-                    .await
-                    .context("从标准输入读取 SQL 失败")?;
-                decode_sql(bytes)?
-            }
-            (None, Some(path)) => {
-                let bytes = tokio::fs::read(&path)
-                    .await
-                    .with_context(|| format!("读取 SQL 文件 {} 失败", path.display()))?;
-                decode_sql(bytes)
-                    .with_context(|| format!("解码 SQL 文件 {} 失败", path.display()))?
-            }
-            _ => bail!("需要 --sql、--sql-file 或 --snapshot"),
-        };
+        let sql = read_sql(options.sql, options.sql_file, tokio::io::stdin()).await?;
         let analysis = crate::query::analyze(&sql, &options.schema)?;
         return write_buffered(file, move |out| {
             Ok(serde_json::to_writer_pretty(out, &analysis)?)
@@ -189,3 +196,6 @@ fn write_snapshot(
     serde_json::to_writer_pretty(&mut *out, &report)?;
     Ok(writeln!(out)?)
 }
+
+#[cfg(test)]
+mod tests;
