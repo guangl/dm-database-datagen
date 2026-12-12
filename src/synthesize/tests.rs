@@ -506,3 +506,90 @@ fn missing_stats_and_invalid_endpoint_use_index_cardinality() {
         3
     );
 }
+
+#[test]
+fn inline_text_width_limits_keys_endpoints_and_histogram_values() {
+    let mut c = number("ID", 40);
+    c.data_type = "varchar ( 1 )".into();
+    let mut t = table("T", 40, vec![c]);
+    t.primary_key = vec!["ID".into()];
+    let mut tables = [t];
+    assert!(Generator::new(&tables, 1.0, 40, None, 1, &analysis()).is_err());
+    let g = Generator::new(&tables, 1.0, 36, None, 1, &analysis()).unwrap();
+    let rows = generated(&g, 0);
+    assert!(rows.iter().all(|row| row[0].as_ref().unwrap().len() == 1));
+    assert_eq!(rows.into_iter().collect::<HashSet<_>>().len(), 36);
+
+    tables[0].primary_key.clear();
+    let c = &mut tables[0].columns[0];
+    c.distinct = Some(1);
+    c.low = Some("AB".into());
+    c.high = c.low.clone();
+    c.histogram.push(crate::snapshot::model::Bucket {
+        value: "AB".into(),
+        count: 40,
+    });
+    let g = Generator::new(&tables, 1.0, 40, None, 1, &analysis()).unwrap();
+    assert!(
+        generated(&g, 0)
+            .iter()
+            .all(|row| row[0].as_ref().unwrap().len() == 1)
+    );
+    assert!(g.warnings().iter().any(|w| w.contains("直方图")));
+}
+
+#[test]
+fn inline_parameters_must_agree_with_metadata() {
+    for (kind, length, precision, scale) in [
+        ("VARCHAR(1)", Some(2), None, None),
+        ("DECIMAL(9,2)", None, Some(7), None),
+        ("NUMBER(9,2)", None, None, Some(3)),
+        ("TIMESTAMP(3)", None, None, Some(6)),
+        ("VARCHAR(0)", None, None, None),
+        ("VARCHAR(1", None, None, None),
+        ("DECIMAL(8,2,1)", None, None, None),
+        ("NUMERIC()", None, None, None),
+    ] {
+        let c = Column {
+            data_type: kind.into(),
+            length,
+            precision,
+            scale,
+            ..Default::default()
+        };
+        assert!(Domain::new(&c, 1).is_err(), "{kind}");
+    }
+    let c = Column {
+        data_type: "TIMESTAMP(3) WITHOUT TIME ZONE".into(),
+        scale: Some(3),
+        ..Default::default()
+    };
+    let (d, _) = Domain::new(&c, 2).unwrap();
+    assert_eq!(d.value(1, 2), "2000-01-01 00:00:00.001");
+}
+
+#[test]
+fn numeric_buckets_respect_storage_and_observed_bounds_beyond_fallback() {
+    let mut c = number("PRICE", 2);
+    c.data_type = "decimal( 4, 2 )".into();
+    c.precision = Some(4);
+    c.low = Some("-5".into());
+    let (d, _) = Domain::new(&c, 2).unwrap();
+    for invalid in ["-5.01", "100", "0.001"] {
+        assert!(!d.accepts(&c, invalid));
+    }
+    for value in ["-5", "99.99"] {
+        c.histogram.push(crate::snapshot::model::Bucket {
+            value: value.into(),
+            count: 1,
+        });
+    }
+    let tables = [table("T", 2, vec![c])];
+    let g = Generator::new(&tables, 1.0, 2, None, 1, &analysis()).unwrap();
+    let mut rows = generated(&g, 0);
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![vec![Some("-5.00".into())], vec![Some("99.99".into())]]
+    );
+}

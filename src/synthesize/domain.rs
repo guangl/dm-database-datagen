@@ -1,4 +1,4 @@
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use crate::snapshot::model::Column;
@@ -9,6 +9,7 @@ pub(super) enum Domain {
         low: i128,
         high: i128,
         scale: i32,
+        allowed: std::ops::RangeInclusive<i128>,
     },
     Float {
         low: f64,
@@ -256,10 +257,44 @@ fn bounds<T: Ord + Copy>(
     Ok((low, high))
 }
 
+fn parameter<T: std::str::FromStr + PartialEq>(
+    field: &str,
+    explicit: Option<T>,
+    inline: Option<&str>,
+    default: T,
+) -> Result<T> {
+    let Some(raw) = inline else {
+        return Ok(explicit.unwrap_or(default));
+    };
+    let value = raw
+        .trim()
+        .parse::<T>()
+        .ok()
+        .with_context(|| format!("无效的 {field} 类型参数"))?;
+    ensure!(
+        explicit.is_none_or(|v| v == value),
+        "类型声明与 {field} 冲突"
+    );
+    Ok(value)
+}
+
 impl Domain {
     pub(super) fn new(col: &Column, n: usize) -> Result<(Self, bool)> {
         let kind = col.data_type.trim().to_ascii_uppercase();
-        let kind = kind.split('(').next().unwrap_or(&kind).trim();
+        let (kind, args) = match kind.split_once('(') {
+            Some((name, tail)) => {
+                let (args, suffix) = tail.split_once(')').context("类型声明缺少右括号")?;
+                let name = name.trim();
+                ensure!(
+                    suffix.trim().is_empty()
+                        || (matches!(name, "TIME" | "TIMESTAMP")
+                            && suffix.trim() == "WITHOUT TIME ZONE"),
+                    "不支持的类型后缀"
+                );
+                (name, Some(args))
+            }
+            None => (kind.as_str(), None),
+        };
         let low = col.low.as_deref();
         let high = col.high.as_deref();
         let n = n.max(1) as i128;
@@ -279,11 +314,15 @@ impl Domain {
                 | "LONG"
                 | "NCLOB"
         ) {
-            let length = col.length.unwrap_or(256).min(usize::MAX as u64) as usize;
+            let length =
+                parameter("length", col.length, args, 256)?.min(usize::MAX as u64) as usize;
             ensure!(length > 0, "字符宽度为零");
             // With NDV=2 the two observed endpoints are the complete domain, for
             // any character set or collation. They came from this very column.
             let range = low.zip(high).and_then(|(l, h)| {
+                if l.len() > length || h.len() > length {
+                    return None;
+                }
                 if l == h {
                     Some(TextRange::Constant(l.into()))
                 } else if col.distinct == Some(2) {
@@ -303,9 +342,15 @@ impl Domain {
         };
         if let Some(kind) = time_kind {
             let unit = if matches!(kind, TimeKind::Date) {
+                ensure!(args.is_none(), "DATE 不支持类型参数");
                 1
             } else {
-                10_i128.pow(6 - col.scale.unwrap_or(6).clamp(0, 6) as u32)
+                let scale = parameter("scale", col.scale, args, 6)?;
+                ensure!(
+                    args.is_none() || (0..=6).contains(&scale),
+                    "时间精度应在 0 到 6 之间"
+                );
+                10_i128.pow(6 - scale.clamp(0, 6) as u32)
             };
             let (min, max, origin) = match kind {
                 TimeKind::Date => (-719162, 2932896, 10957),
@@ -343,6 +388,10 @@ impl Domain {
                 skipped,
             ));
         }
+        ensure!(
+            args.is_none() || matches!(kind, "DECIMAL" | "DEC" | "NUMBER" | "NUMERIC"),
+            "{kind} 暂不支持类型参数"
+        );
         if matches!(
             kind,
             "DOUBLE" | "DOUBLE PRECISION" | "FLOAT" | "REAL" | "BINARY_DOUBLE" | "BINARY_FLOAT"
@@ -369,8 +418,12 @@ impl Domain {
             }
             "BIGINT" => (i64::MIN.into(), i64::MAX.into(), 0),
             "DECIMAL" | "DEC" | "NUMBER" | "NUMERIC" => {
-                let precision = col.precision.unwrap_or(38);
-                let scale = col.scale.unwrap_or(0);
+                let (precision, scale) = match args.and_then(|s| s.split_once(',')) {
+                    Some((p, s)) => (Some(p), Some(s)),
+                    None => (args, None),
+                };
+                let precision = parameter("precision", col.precision, precision, 38)?;
+                let scale = parameter("scale", col.scale, scale, 0)?;
                 ensure!(
                     (1..=38).contains(&precision) && (-38..=38).contains(&scale),
                     "暂不支持精度 {precision}、小数位 {scale}"
@@ -391,7 +444,17 @@ impl Domain {
             })
             .max(min);
         let (low, high) = bounds(l, h, (start, start.saturating_add(n - 1)), (min, max))?;
-        Ok((Self::Number { low, high, scale }, skipped))
+        // Workload literals and buckets may extend beyond the synthetic fallback interval.
+        let allowed = l.unwrap_or(min).max(min)..=h.unwrap_or(max).min(max);
+        Ok((
+            Self::Number {
+                low,
+                high,
+                scale,
+                allowed,
+            },
+            skipped,
+        ))
     }
 
     pub(super) fn capacity(&self) -> usize {
@@ -421,9 +484,9 @@ impl Domain {
 
     pub(super) fn value(&self, rank: usize, count: usize) -> String {
         match self {
-            Self::Number { low, high, scale } => {
-                format_decimal(point(*low, *high, rank, count), *scale)
-            }
+            Self::Number {
+                low, high, scale, ..
+            } => format_decimal(point(*low, *high, rank, count), *scale),
             Self::Float { low, high, single } => {
                 if rank == 0 {
                     return from_float_key(float_key(*low, *single), *single);
@@ -505,22 +568,9 @@ impl Domain {
     // bounds and storage type constrain a workload literal.
     pub(super) fn accepts(&self, col: &Column, s: &str) -> bool {
         match self {
-            Self::Number { scale, .. } => decimal(s, *scale).is_some_and(|x| {
-                let mut c = col.clone();
-                c.low = Some(s.into());
-                c.high = Some(s.into());
-                Self::new(&c, 1).is_ok()
-                    && col
-                        .low
-                        .as_deref()
-                        .and_then(|s| decimal(s, *scale))
-                        .is_none_or(|v| x >= v)
-                    && col
-                        .high
-                        .as_deref()
-                        .and_then(|s| decimal(s, *scale))
-                        .is_none_or(|v| x <= v)
-            }),
+            Self::Number { scale, allowed, .. } => {
+                decimal(s, *scale).is_some_and(|x| allowed.contains(&x))
+            }
             Self::Float { single, .. } => s.parse::<f64>().is_ok_and(|x| {
                 x.is_finite()
                     && (!single || (x as f32).is_finite())

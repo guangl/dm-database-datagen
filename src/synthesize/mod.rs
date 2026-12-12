@@ -506,10 +506,11 @@ impl<'a> Generator<'a> {
                 }
                 let mut weights = Vec::new();
                 for bucket in &c.histogram {
-                    // Text endpoints can use a different collation or length semantics
-                    // on the server. Histogram labels are already values of this column.
-                    let valid = matches!(&plan.domain, Domain::Text { .. })
-                        || plan.domain.accepts(c, &bucket.value);
+                    // Server collation may differ, but text must still fit the column.
+                    let valid = match &plan.domain {
+                        Domain::Text { length, .. } => bucket.value.len() <= *length,
+                        domain => domain.accepts(c, &bucket.value),
+                    };
                     if !valid || bucket.count == 0 {
                         break;
                     }

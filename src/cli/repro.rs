@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -115,6 +116,28 @@ fn groups(mut rows: Vec<Group>) -> Result<Vec<Group>> {
             .all(|w| (w[0].a, w[0].b, w[0].fanout) != (w[1].a, w[1].b, w[1].fanout)),
         "重复分组"
     );
+    // Match profile-rank.sql independently for each filter, keeping NULL and hits.
+    // The mapping is strictly increasing, so the group order and uniqueness hold.
+    fn normalize(rows: &mut [Group], field: fn(&mut Group) -> &mut u64) {
+        let mut ranks = BTreeMap::new();
+        for row in rows.iter_mut() {
+            let value = *field(row);
+            if value > 1 {
+                ranks.insert(value, 0);
+            }
+        }
+        for (rank, value) in (2..).zip(ranks.values_mut()) {
+            *value = rank;
+        }
+        for row in rows.iter_mut() {
+            let value = field(row);
+            if *value > 1 {
+                *value = ranks[value];
+            }
+        }
+    }
+    normalize(&mut rows, |g| &mut g.a);
+    normalize(&mut rows, |g| &mut g.b);
     Ok(rows)
 }
 

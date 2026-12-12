@@ -30,6 +30,8 @@ datagen from-sql --snapshot snapshot.toml --rows -o rows.ndjson
 
 `--rows` 按外键依赖顺序写出，每行是一个 JSON 对象，`table` 标明模式与表名，`values` 按快照中的列顺序排列，值为字符串或 null。默认每表最多生成 10,000 行，可用 `--max-rows` 和 `--scale` 调整。使用 `--fallback-rows` 可为缺少行数统计的表指定估计值。
 
+快照列的 `data_type` 可以直接填写 `VARCHAR(12)`、`DECIMAL(9,2)` 或 `TIMESTAMP(3)`，也可以用 `length`、`precision`、`scale` 单独指定参数。两种写法同时使用时，对应值须一致。生成器按 UTF-8 字节数检查文本宽度。若主键需要的不同值数量超过可生成的组合数，预览会在 `generation_error` 中说明原因，`--rows` 会停止生成。
+
 **双表复现**可以从一套可运行的示例开始。在空目录运行 `datagen init`，再运行 `datagen capture`，就会生成 `case.json`。换成自己的数据时，修改以下三个输入：
 
 | 文件 | 填写内容 |
@@ -145,7 +147,7 @@ GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 
 
 1. 在生产域内准备 `snapshot.toml`，使用同一批数据的查询计划与统计，格式见[示例快照](examples/snapshot.toml)。运行 `datagen init`，在配置的 `[layout]` 中填写父子表、关联列、两个过滤列和按角色排序的索引。已有 v1 快照可以继续使用。
 
-2. 准备 [groups.csv](examples/groups.csv)。如需分组查询，可运行 `datagen repro profile --layout datagen.toml -o profile.sql`，在自己的数据库客户端执行，给 `:a`、`:b` 绑定故障查询的两个等值过滤参数，并将结果导出为带表头 `a,b,fanout,parents` 的 UTF-8 CSV。例如数据行 `1,1,5,20` 表示两个条件均命中的父记录有 20 条，每条关联 5 条明细。分组编号 0 表示 NULL，1 表示命中，其他编号区分非命中值。
+2. 准备 [groups.csv](examples/groups.csv)。如需分组查询，可运行 `datagen repro profile --layout datagen.toml -o profile.sql`，在自己的数据库客户端执行，给 `:a`、`:b` 绑定故障查询的两个等值过滤参数，并将结果导出为带表头 `a,b,fanout,parents` 的 UTF-8 CSV。例如数据行 `1,1,5,20` 表示两个条件均命中的父记录有 20 条，每条关联 5 条明细。分组编号 0 表示 NULL，1 表示命中，其他编号区分非命中值。手填的非命中编号可以跳号，打包、装载和比较时会对 `a`、`b` 各自按数值升序从 2 连续编号。例如同一列中的 5、9 会变为 2、3，0 和 1 保持不变。
 
    在配置所在目录执行 `datagen capture`。配置中的 `snapshot`、`groups`、`output` 和可选的 `incident_plan`、`runtime` 路径相对于配置文件解析。历史计划可使用与快照中 `plan` 相同的 CSV 表头；运行指标 CSV 使用 `actual_rows,elapsed_us,spill_bytes`，未知值留空。默认使用快照内的计划。已有 JSON 布局的用户也可直接使用 `datagen repro pack`。生成的复现包保留精确分组计数，出域前需审查。
 
