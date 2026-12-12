@@ -6,7 +6,7 @@ use crate::model::Column;
 pub struct Float {
     low: f64,
     high: f64,
-    single: bool,
+    pub(super) single: bool,
 }
 
 // Adjacent representable numbers get adjacent keys, with one key for signed zero.

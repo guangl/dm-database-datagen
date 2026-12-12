@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Subcommand;
 
 use super::output;
@@ -61,7 +61,7 @@ pub(super) fn pack(
 ) -> Result<()> {
     output::write(output, sources.paths().chain([layout_path]), |out| {
         let case = sources.capture(&layout)?;
-        Ok(serde_json::to_writer_pretty(out, &case)?)
+        serde_json::to_writer_pretty(out, &case).context("写入复现包失败")
     })
 }
 

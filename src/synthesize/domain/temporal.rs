@@ -9,18 +9,18 @@ const MICROS_PER_DAY: i128 = 86_400_000_000;
 pub struct Temporal {
     low: i128,
     high: i128,
-    kind: TimeKind,
-    unit: i128,
+    pub(super) kind: TimeKind,
+    pub(super) unit: i128,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum TimeKind {
     Date,
     Time,
     Timestamp,
 }
 
-fn temporal_tick(kind: TimeKind, text: &str) -> Option<i128> {
+pub(super) fn temporal_tick(kind: TimeKind, text: &str) -> Option<i128> {
     match kind {
         TimeKind::Date => {
             let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
@@ -42,7 +42,10 @@ fn temporal_tick(kind: TimeKind, text: &str) -> Option<i128> {
                         .ok()?
                         .and_hms_opt(0, 0, 0)
                 })?;
-            if !(1..=9999).contains(&dt.year()) || dt.nanosecond() >= 1_000_000_000 {
+            if !(1..=9999).contains(&dt.year())
+                || dt.nanosecond() >= 1_000_000_000
+                || !dt.nanosecond().is_multiple_of(1000)
+            {
                 return None;
             }
             Some(dt.and_utc().timestamp_micros().into())
@@ -51,7 +54,7 @@ fn temporal_tick(kind: TimeKind, text: &str) -> Option<i128> {
             let t = NaiveTime::parse_from_str(text, "%H:%M:%S%.f").ok()?;
             // Chrono represents leap seconds with an extra billion nanoseconds.
             // Such a TIME can otherwise land at or beyond 24:00:00 when re-encoded.
-            if t.nanosecond() >= 1_000_000_000 {
+            if t.nanosecond() >= 1_000_000_000 || !t.nanosecond().is_multiple_of(1000) {
                 return None;
             }
             Some(
@@ -63,13 +66,20 @@ fn temporal_tick(kind: TimeKind, text: &str) -> Option<i128> {
 }
 
 impl Temporal {
-    pub(super) fn build(col: &Column, kind: TimeKind, n: i128) -> Result<(Domain, bool)> {
+    pub(super) fn build(
+        col: &Column,
+        kind: TimeKind,
+        n: i128,
+        args: Option<&str>,
+    ) -> Result<(Domain, bool)> {
         let low = col.low.as_deref();
         let high = col.high.as_deref();
         let unit = if matches!(kind, TimeKind::Date) {
             1
         } else {
-            10_i128.pow(6 - col.scale.unwrap_or(6).clamp(0, 6) as u32)
+            let scale = super::parameter("scale", col.scale, args, 6)?;
+            anyhow::ensure!((0..=6).contains(&scale), "时间精度应在 0 到 6 之间");
+            10_i128.pow(6 - scale as u32)
         };
         let (min, max, origin) = match kind {
             TimeKind::Date => (-719162, 2932896, 10957),

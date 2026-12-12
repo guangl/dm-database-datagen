@@ -78,25 +78,39 @@ impl Options {
     }
 
     fn read_sql(&self) -> Result<Cow<'_, str>> {
-        if let Some(sql) = &self.sql {
-            return Ok(sql.as_str().into());
-        }
-        let path = self
-            .sql_file
-            .as_deref()
-            .context("需要 --sql、--sql-file 或 --snapshot")?;
-        let bytes = if path == Path::new("-") {
-            let mut bytes = Vec::new();
-            io::stdin()
-                .lock()
-                .read_to_end(&mut bytes)
-                .context("从标准输入读取 SQL 失败")?;
-            bytes
-        } else {
-            std::fs::read(path).with_context(|| format!("读取 SQL 文件 {} 失败", path.display()))?
-        };
-        Ok(decode_sql(bytes)
-            .with_context(|| format!("解码 SQL 文件 {} 失败", path.display()))?
-            .into())
+        read_sql(
+            self.sql.as_deref(),
+            self.sql_file.as_deref(),
+            io::stdin().lock(),
+        )
     }
 }
+fn read_sql<'a>(
+    inline: Option<&'a str>,
+    path: Option<&Path>,
+    mut stdin: impl Read,
+) -> Result<Cow<'a, str>> {
+    ensure!(
+        inline.is_some() != path.is_some(),
+        "需要 --sql、--sql-file 或 --snapshot"
+    );
+    if let Some(sql) = inline {
+        return Ok(sql.into());
+    }
+    let path = path.context("需要 --sql、--sql-file 或 --snapshot")?;
+    let bytes = if path == Path::new("-") {
+        let mut bytes = Vec::new();
+        stdin
+            .read_to_end(&mut bytes)
+            .context("从标准输入读取 SQL 失败")?;
+        bytes
+    } else {
+        std::fs::read(path).with_context(|| format!("读取 SQL 文件 {} 失败", path.display()))?
+    };
+    Ok(decode_sql(bytes)
+        .with_context(|| format!("解码 SQL 文件 {} 失败", path.display()))?
+        .into())
+}
+
+#[cfg(test)]
+mod tests;

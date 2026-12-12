@@ -150,6 +150,29 @@ with tempfile.TemporaryDirectory() as directory:
     assert measure(target, 1, 1) == measure(source, 74, 55)
     report = json.loads(run("compare", "--case", case, *shared))
     assert report["compared_stats_equal"] and report["groups_equal"] and not report["operator_differences"]
+    # Sparse codes in a hand-written file and an older case must round-trip
+    # through the same independent DENSE_RANK expressions as a fresh profile.
+    sparse = [
+        dict(a=9, b=5, parents=2, fanout=1),
+        dict(a=5, b=99, parents=1, fanout=0),
+        dict(a=5, b=1, parents=1, fanout=2),
+        dict(a=0, b=5, parents=1, fanout=1),
+    ]
+    groups.write_text(json.dumps(sparse))
+    dense = json.loads(run("pack", *shared))["groups"]
+    assert [(g["a"], g["b"]) for g in dense] == [(0, 2), (2, 1), (2, 3), (3, 2)]
+    old_case = root / "sparse.json"
+    old_case.write_text(json.dumps(dict(json.loads(payload), groups=sparse)))
+    sparse_sql = run("sql", "--case", old_case, "--layout", layout_file)
+    restored = database()
+    restored.executescript("\n".join(line for line in sparse_sql.splitlines()
+                                     if line.startswith("INSERT")))
+    measured = measure(restored, 1, 1)
+    assert measured == dense
+    groups.write_text(json.dumps(measured))
+    assert json.loads(run("compare", "--case", old_case, *shared))["groups_equal"]
+    groups.write_text(json.dumps(measure(source, 74, 55)))
+
     legacy = json.loads(payload)
     legacy["version"] = 1
     legacy["stats"][1]["columns"].insert(0, {"distinct": 123, "nulls": 0, "bucket_counts": []})

@@ -293,3 +293,195 @@ fn init_keeps_existing_input_when_resuming_an_incomplete_setup() -> Result<()> {
     assert!(dir.path().join("groups.csv").is_file());
     Ok(())
 }
+
+#[test]
+fn direct_sql_and_invalid_input_diagnostics() -> Result<()> {
+    let query = "SELECT * FROM orders";
+    let result = datagen().args(["from-sql", "--sql", query]).output()?;
+    assert!(result.status.success());
+    let analysis: Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(analysis["sql"], query);
+
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("invalid.sql"), [0xff])?;
+    for (args, expected) in [
+        (&["--sql", query, "--scale", "NaN"][..], "--scale"),
+        (&["--sql-file", "absent.sql"], "读取 SQL 文件 absent.sql"),
+        (&["--sql-file", "invalid.sql"], "解码 SQL 文件 invalid.sql"),
+        (&["--sql", query, "--sql-file", "invalid.sql"], "--sql-file"),
+        (&[], "--sql"),
+    ] {
+        let result = datagen()
+            .current_dir(dir.path())
+            .arg("from-sql")
+            .args(args)
+            .output()?;
+        assert!(!result.status.success() && result.stdout.is_empty());
+        let error = String::from_utf8(result.stderr)?;
+        assert!(error.contains(expected), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn planning_failure_does_not_replace_rows_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("case.json");
+    let mut snapshot: Value = serde_json::from_slice(&fs::read(SNAPSHOT)?)?;
+    snapshot["tables"][0]["rows"] = Value::Null;
+    fs::write(&path, serde_json::to_vec(&snapshot)?)?;
+    let output = dir.path().join("rows.ndjson");
+    fs::write(&output, "previous")?;
+    let result = datagen()
+        .args(["from-sql", "--rows", "--snapshot"])
+        .arg(&path)
+        .arg("-o")
+        .arg(&output)
+        .output()?;
+    assert!(!result.status.success() && result.stdout.is_empty());
+    assert!(String::from_utf8(result.stderr)?.contains("--fallback-rows"));
+    assert_eq!(fs::read_to_string(output)?, "previous");
+    Ok(())
+}
+
+#[test]
+fn init_resumes_without_replacing_files_and_rejects_directories() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("snapshot.toml"), "private snapshot")?;
+    fs::create_dir(root.join("groups.csv"))?;
+    let init = || datagen().current_dir(root).arg("init").output();
+    let failed = init()?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8(failed.stderr)?.contains("groups.csv"));
+    assert!(!root.join("datagen.toml").exists());
+    fs::remove_dir(root.join("groups.csv"))?;
+    assert!(init()?.status.success());
+    assert_eq!(
+        fs::read_to_string(root.join("snapshot.toml"))?,
+        "private snapshot"
+    );
+    assert!(root.join("groups.csv").is_file() && root.join("datagen.toml").is_file());
+    Ok(())
+}
+
+#[test]
+fn generate_replaces_files_but_rejects_invalid_destinations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let output = dir.path().join("demo.sql");
+    fs::write(&output, "old")?;
+    let write = |path: &std::path::Path| {
+        datagen()
+            .args(["generate", "--rows", "1", "-o"])
+            .arg(path)
+            .output()
+    };
+    assert!(write(&output)?.status.success());
+    assert_eq!(
+        fs::read_to_string(output)?,
+        "INSERT INTO \"DM_DATAGEN\" (ID, NAME) VALUES (1, 'row_1');\n"
+    );
+    for (path, message) in [
+        (dir.path().to_owned(), "普通文件"),
+        (
+            dir.path().join("missing").join("output.sql"),
+            "创建输出文件",
+        ),
+    ] {
+        let result = write(&path)?;
+        assert!(!result.status.success());
+        assert!(String::from_utf8(result.stderr)?.contains(message));
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_capture_config_and_invalid_layout_explain_which_file_failed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let result = datagen().current_dir(dir.path()).arg("capture").output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8(result.stderr)?.contains("datagen init"));
+    fs::write(dir.path().join("bad.toml"), "password='private'")?;
+    let result = datagen()
+        .current_dir(dir.path())
+        .args(["repro", "profile", "--layout", "bad.toml"])
+        .output()?;
+    assert!(!result.status.success());
+    let error = String::from_utf8(result.stderr)?;
+    assert!(error.contains("bad.toml") && error.contains("[layout]") && !error.contains("private"));
+    Ok(())
+}
+
+#[test]
+fn capture_resolves_optional_inputs_and_default_output_relative_to_config() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("bundle");
+    fs::create_dir(&root)?;
+    let config = include_str!("../examples/datagen.toml")
+        .replace("output = \"case.json\"", "")
+        .replace("# incident_plan", "incident_plan")
+        .replace("# runtime", "runtime");
+    fs::write(root.join("datagen.toml"), config)?;
+    fs::write(
+        root.join("snapshot.toml"),
+        include_str!("../examples/snapshot.toml"),
+    )?;
+    fs::write(
+        root.join("groups.csv"),
+        include_str!("../examples/groups.csv"),
+    )?;
+    fs::write(
+        root.join("incident-plan.csv"),
+        "LEVEL_ID,OPERATION,TAB_NAME,IDX_NAME,SCAN_TYPE,ROW_NUMS\n0,CSCN2,ORDERS,,,1\n",
+    )?;
+    fs::write(
+        root.join("metrics.csv"),
+        "actual_rows,elapsed_us,spill_bytes\n1,40,0\n",
+    )?;
+    let capture = || {
+        datagen()
+            .current_dir(dir.path())
+            .args(["capture", "-c", "bundle/datagen.toml"])
+            .output()
+    };
+    let result = capture()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let original = fs::read(root.join("case.json"))?;
+    let case: Value = serde_json::from_slice(&original)?;
+    assert_eq!(case["incident_plan"], true);
+    assert_eq!(case["runtime"][0]["elapsed_us"], 40);
+    assert!(!dir.path().join("case.json").exists());
+
+    for (file, invalid) in [
+        ("groups.csv", &[0xff][..]),
+        ("incident-plan.csv", &[0xff]),
+        ("incident-plan.csv", b"ID,id\n1,2\n"),
+        ("snapshot.toml", b"not toml"),
+    ] {
+        let path = root.join(file);
+        let saved = fs::read(&path)?;
+        fs::write(&path, invalid)?;
+        let failed = capture()?;
+        assert!(!failed.status.success());
+        assert!(String::from_utf8(failed.stderr)?.contains(file));
+        assert_eq!(fs::read(root.join("case.json"))?, original);
+        fs::write(path, saved)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn debug_preview_logs_the_plan_to_stderr() -> Result<()> {
+    let output = datagen()
+        .args(["--log-level", "debug", "from-sql", "--snapshot", SNAPSHOT])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8(output.stderr)?.contains("计划生成"));
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert!(!report["planned_rows"].as_array().unwrap().is_empty());
+    Ok(())
+}

@@ -34,3 +34,21 @@ fn streams_in_order_even_with_short_writes() -> io::Result<()> {
     assert_eq!(writer.0, expected.as_bytes());
     Ok(())
 }
+
+#[test]
+fn progress_is_throttled_across_batches() {
+    let start = Instant::now();
+    let mut last = start;
+    for (ms, expected) in [(999, 0), (1000, 1000), (1500, 1000), (2100, 2100)] {
+        report_progress(&mut last, start + Duration::from_millis(ms), ms, 2100);
+        assert_eq!(last, start + Duration::from_millis(expected));
+    }
+}
+
+#[test]
+fn insert_propagates_full_buffer_errors() {
+    let mut bytes = [0u8; 6];
+    let err = write_insert(&mut bytes.as_mut_slice(), "T", 1).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+    assert_eq!(&bytes, b"INSERT");
+}

@@ -25,17 +25,27 @@ fn identifier(name: &str) -> Result<String, &'static str> {
     Ok(format!("\"{}\"", name.to_ascii_uppercase()))
 }
 
+fn write_insert(batch: &mut dyn Write, table: &str, id: u64) -> io::Result<()> {
+    writeln!(
+        batch,
+        "INSERT INTO {table} (ID, NAME) VALUES ({id}, 'row_{id}');"
+    )
+}
+
+fn report_progress(last: &mut Instant, now: Instant, id: u64, rows: u64) {
+    if now.duration_since(*last) >= Duration::from_secs(1) {
+        log::debug!("SQL 生成进度 {id}/{rows} 行");
+        *last = now;
+    }
+}
+
 pub fn write_sql(output: &mut dyn Write, table: &str, rows: u64) -> io::Result<()> {
     log::info!("开始生成 SQL，表 {table}，共 {rows} 行");
     let mut last_progress = Instant::now();
     for id in 1..=rows {
-        writeln!(
-            output,
-            "INSERT INTO {table} (ID, NAME) VALUES ({id}, 'row_{id}');"
-        )?;
-        if id % 1024 == 0 && last_progress.elapsed() >= Duration::from_secs(1) {
-            log::debug!("SQL 生成进度 {id}/{rows} 行");
-            last_progress = Instant::now();
+        write_insert(output, table, id)?;
+        if id % 1024 == 0 {
+            report_progress(&mut last_progress, Instant::now(), id, rows);
         }
     }
     Ok(())

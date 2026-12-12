@@ -131,9 +131,7 @@ impl Generator<'_> {
             let col = &p.columns[c];
             if p.count > col.nulls {
                 if col.protected {
-                    if let Some(v) = self.value(t, 0, c) {
-                        anchors.push(v);
-                    }
+                    anchors.extend(self.value(t, 0, c));
                 } else {
                     anchors.push(col.domain.value(0, col.card));
                 }

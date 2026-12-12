@@ -96,7 +96,44 @@ impl<'a> Generator<'a> {
         let mut generator = plan::build(tables, scale, max_rows, fallback_rows, seed)?;
         generator.apply_workload(analysis);
         generator.prepare_histograms();
+        generator.check_references()?;
         Ok(generator)
+    }
+
+    // Check one cycle after workload substitutions. Following a parent reference
+    // uses the parent's ordinal, not its shuffled output row number.
+    fn check_references(&self) -> Result<()> {
+        for &t in &self.order {
+            let plan = &self.plans[t];
+            for (i, col) in plan.columns.iter().enumerate() {
+                let Some(parent) = &col.reference else {
+                    continue;
+                };
+                let source = &self.plans[parent.table].columns[parent.column].domain;
+                if col.domain.covers_storage_of(source) {
+                    continue;
+                }
+                let period = match col.rank {
+                    Rank::First { target } | Rank::Following { target, .. } => target,
+                    _ => col.card,
+                };
+                for ordinal in 0..period.min(plan.count - col.nulls) {
+                    let value = self
+                        .value(t, ordinal, i)
+                        .context("非空外键缺少对应的父键值")?;
+                    col.domain.check_reference(source, &value).map_err(|err| {
+                        anyhow::anyhow!(
+                            "{} 外键列 {} 引用 {} 列 {} 时，{err}",
+                            self.tables[t].name,
+                            self.tables[t].columns[i].name,
+                            self.tables[parent.table].name,
+                            self.tables[parent.table].columns[parent.column].name
+                        )
+                    })?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn order(&self) -> &[usize] {

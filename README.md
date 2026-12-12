@@ -32,6 +32,14 @@ datagen from-sql --snapshot snapshot.toml --rows -o rows.ndjson
 
 预览报告的 `warnings` 会列出缺失的统计和无法使用的直方图。若 `generation_error` 有值，请先修正生成条件再运行 `--rows`。使用 `-o` 时，输出文件会在写入成功后替换，不能覆盖本次命令的输入文件。
 
+快照列的 `data_type` 可以直接填写 `VARCHAR(12)`、`DECIMAL(9,2)` 或 `TIMESTAMP(3)`，也可以用 `length`、`precision`、`scale` 单独指定参数。两种写法同时使用时，对应值须一致。`TIME`、`DATETIME` 和 `TIMESTAMP` 的小数秒精度支持 0 到 6 位，超出范围会报错。
+
+生成器按 UTF-8 字节数检查文本宽度。未指定长度时，普通字符列默认 256 字节，`CLOB`、`NCLOB`、`TEXT`、`LONG` 和 `LONGVARCHAR` 不设此上限。
+
+复合外键两侧的列按位置配对，每一侧的列名都必须唯一。生成器会检查实际选中的父键值能否放入子列，核对文本宽度、数值范围和精度、日期时间精度。例如，`BIGINT` 父键值 `2147483648` 超出 `INT` 外键范围，`DECIMAL` 父键值 `0.10` 无法用二进制浮点数精确表示。遇到这些情况或主键可用组合不足时，预览会在 `generation_error` 中说明原因，`--rows` 会在输出第一行前停止。
+
+使用频率直方图时，生成器先合并转换后相同的值并累加频数，例如数值列的 `1` 和 `1.00`。若不同值数量不足、累加溢出或某个值无法转换，生成器会改用列基数和边界，并在预览的 `warnings` 中说明原因。
+
 **双表复现**可以从一套可运行的示例开始。在空目录运行 `datagen init`，再运行 `datagen capture`，就会生成 `case.json`。换成自己的数据时，修改以下三个输入：
 
 | 文件 | 填写内容 |
@@ -149,7 +157,7 @@ GitHub Actions 覆盖 GNU/Linux x86_64 和 ARM64、macOS Apple Silicon，以及 
 
 1. 在生产域内准备 `snapshot.toml`，使用同一批数据的查询计划与统计，格式见[示例快照](examples/snapshot.toml)。运行 `datagen init`，在配置的 `[layout]` 中填写父子表、关联列、两个过滤列和按角色排序的索引。已有 v1 快照可以继续使用。
 
-2. 准备 [groups.csv](examples/groups.csv)。如需分组查询，可运行 `datagen repro profile --layout datagen.toml -o profile.sql`，在自己的数据库客户端执行，给 `:a`、`:b` 绑定故障查询的两个等值过滤参数，并将结果导出为带表头 `a,b,fanout,parents` 的 UTF-8 CSV。例如数据行 `1,1,5,20` 表示两个条件均命中的父记录有 20 条，每条关联 5 条明细。分组编号 0 表示 NULL，1 表示命中，其他编号区分非命中值。
+2. 准备 [groups.csv](examples/groups.csv)。如需分组查询，可运行 `datagen repro profile --layout datagen.toml -o profile.sql`，在自己的数据库客户端执行，给 `:a`、`:b` 绑定故障查询的两个等值过滤参数，并将结果导出为带表头 `a,b,fanout,parents` 的 UTF-8 CSV。例如数据行 `1,1,5,20` 表示两个条件均命中的父记录有 20 条，每条关联 5 条明细。分组编号 0 表示 NULL，1 表示命中，其他编号区分非命中值。手填的非命中编号可以跳号，打包、装载和比较时会对 `a`、`b` 各自按数值升序从 2 连续编号。例如同一列中的 5、9 会变为 2、3，0 和 1 保持不变。
 
    如果分组查询返回 `0,0,0,-1`，请检查父键是否重复或为空，以及是否存在找不到父记录的明细。修正源数据或布局后重新导出，保留错误行的分组文件会被拒绝。
 

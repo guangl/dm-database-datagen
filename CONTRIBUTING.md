@@ -50,6 +50,8 @@ python3 tests/repro/roundtrip.py target/debug/datagen
 2. 对齐 `Cargo.toml` 和 `Cargo.lock` 的版本，运行上述测试及 `cargo publish --locked --dry-run`，确认 crate 能重新构建。
 3. 推送与 Cargo 版本匹配的 `v<版本>` 标签。工作流构建二进制和校验清单，发布 GitHub Release 与 crate。发布配置见[工作流](https://github.com/guangl/dm-database-datagen/blob/main/.github/workflows/ci.yml)。
 
-### 行覆盖率
+### 行覆盖率与函数覆盖率
 
-在 Linux 或 macOS 上运行 `scripts/coverage.sh`，需要 Python 3、Rust 的 llvm-tools 和 cargo-llvm-cov。脚本验证 Rust 单元测试、CLI 文件输入、SQLite 分布往返和 Shell 入口，要求生产代码行覆盖率达到 95%，报告输出至 `target/coverage/rust.info`。
+在 Linux 或 macOS 上运行 `scripts/coverage.sh`，需要 Python 3、Rust 的 llvm-tools 和 cargo-llvm-cov。脚本验证 Rust 单元测试、CLI 文件输入、SQLite 分布往返和 Shell 入口，报告输出至 `target/coverage/rust.info`。
+
+CI 在 Linux x86_64 上要求 `src/` 下 Rust 生产代码的行覆盖率和函数覆盖率均达到 100%，不计单元测试文件 `tests.rs`。检查器同时核对 LCOV 的逐行执行次数和 LLVM 汇总数据。缺少源文件、未执行的行或未覆盖的函数都会使检查失败。

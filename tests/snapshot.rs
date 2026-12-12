@@ -152,3 +152,44 @@ columns = [{ name = "X", data_type = "INT", nullable = false }]
     }
     Ok(())
 }
+
+#[test]
+fn toml_distinguishes_public_dual_from_real_tables_and_rejects_unused_tables() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("snapshot.toml");
+    let source = include_str!("../examples/snapshot.toml");
+    for (sql, local_name, expected_tables) in [
+        ("SELECT * FROM APP.ITEMS CROSS JOIN DUAL", "ORDERS", 1),
+        ("SELECT * FROM APP.ITEMS CROSS JOIN DUAL", "DUAL", 2),
+        ("SELECT * FROM APP.ITEMS CROSS JOIN OTHER.DUAL", "ORDERS", 2),
+    ] {
+        let mut data: toml::Table = toml::from_str(source)?;
+        data["sql"] = sql.into();
+        data["tables"][0]["name"]["name"] = local_name.into();
+        data["tables"][1]["foreign_keys"][0]["parent"]["name"] = local_name.into();
+        if sql.contains("OTHER.") {
+            data["tables"][0]["name"]["name"] = "DUAL".into();
+            data["tables"][0]["name"]["schema"] = "OTHER".into();
+            data["tables"][1]["foreign_keys"][0]["parent"] = data["tables"][0]["name"].clone();
+        }
+        fs::write(&input, toml::to_string(&data)?)?;
+        let output = preview(&input)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(
+            report["query"]["tables"].as_array().unwrap().len(),
+            expected_tables
+        );
+    }
+    let mut data: toml::Table = toml::from_str(source)?;
+    data["sql"] = "SELECT * FROM APP.ORDERS".into();
+    fs::write(&input, toml::to_string(&data)?)?;
+    let output = preview(&input)?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr)?.contains("未引用的表"));
+    Ok(())
+}
