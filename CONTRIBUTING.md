@@ -6,13 +6,21 @@
 
 | 目录 | 内容 |
 | --- | --- |
-| `src/cli/` | 命令行参数、子命令实现和插件入口 |
-| `src/query/` | SQL 文件解码和查询分析 |
-| `src/snapshot/`、`src/synthesize/` | 快照格式、表结构模型和测试数据合成 |
+| `src/cli/` | 参数解析、命令分发、配置与插件入口。`output.rs` 负责输入保护和文件替换，`from_sql/report.rs` 输出预览与 NDJSON |
+| `src/model.rs`、`src/files.rs` | 共享的表、列、索引和外键模型，以及 JSON 和 CSV 读取函数 |
+| `src/query/` | SQL 解码与解析、CTE 作用域、表和列的名称解析、连接条件与字面量提取 |
+| `src/snapshot/` | 读取 TOML 和 JSON 快照、解析执行计划、校验基表和外键依赖 |
+| `src/synthesize/` | `plan/` 规划行数与键约束，`domain/` 处理各列类型的值域，`workload.rs` 和 `histogram.rs` 结合查询条件与直方图调整生成值 |
+| `src/repro/` | 双表复现包的生成与比较、计划和统计信息脱敏、分组查询与装载 SQL |
 | `examples/` | 内置 TOML 和 CSV 样例，以及[订单 Demo](examples/README.md) |
 | `tests/` | 顶层为 Cargo 集成测试，`platform/` 验证 Shell 和安装器，`repro/` 验证文件复现流程，`fixtures/` 存放共享样例 |
 | `scripts/` | 覆盖率采集与阈值检查 |
 | `docs/` | GitHub Pages 站点和公开安装脚本 |
+
+维护时请留意两处兼容性约定。
+
+- `from-sql` 预览会将规划错误写入 `generation_error`。带 `--rows` 时，同一错误会导致命令失败，已有输出文件应保留。
+- `capture` 和 `repro pack` 使用同一个打包入口。`repro compare` 用相同规则处理测试侧数据。增加复现包字段时，检查旧版兼容性，并验证包中没有原始表名、SQL 或直方图取值。
 
 ## 本地开发
 

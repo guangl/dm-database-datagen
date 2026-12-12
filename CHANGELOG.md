@@ -14,6 +14,11 @@
 - `from-sql --sql-file` 离线分析 SELECT；`--snapshot` 预览计划行数，搭配 `--rows` 可将合成测试行导出为 NDJSON。
 - 双表复现使用快照和分组计数文件。`datagen init` 生成输入路径和布局配置，`datagen capture` 生成复现包。旧的连接配置请按新样例迁移。分步命令为 `repro profile/pack/sql/compare`。
 
+### 数据生成
+
+- 修复等宽数字字符串的取值范围覆盖整个 `u128` 区间时，计算可用值数量溢出的问题。
+- `TIME` 字面量或直方图值为 `23:59:60` 时，按超出一天范围的无效值处理，避免生成中断。
+
 ### 命令行与分发
 
 - `generate` 和 `from-sql` 支持用 `--log-level` 或 `DATAGEN_LOG_LEVEL` 调节标准错误日志。

@@ -104,3 +104,51 @@ fn inconsistent_metadata_fails_before_generation() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn toml_and_json_distinguish_public_dual_from_a_local_table() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let toml = dir.path().join("demo.toml");
+    let json = dir.path().join("demo.json");
+    let mut export: Value = serde_json::from_str(include_str!("../examples/snapshot.json"))?;
+    export["sql"] = "SELECT * FROM ORDERS CROSS JOIN ITEMS CROSS JOIN DUAL".into();
+    let mut source = include_str!("../examples/snapshot.toml")
+        .replace("WHERE o.TENANT", "CROSS JOIN DUAL WHERE o.TENANT");
+    for local in [false, true] {
+        if local {
+            let name = serde_json::json!({"schema":"APP","name":"DUAL"});
+            export["roots"].as_array_mut().unwrap().push(name.clone());
+            export["tables"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "name": name, "ddl": "CREATE TABLE DUAL (X INT)", "rows": 1,
+                    "columns": [{"name": "X", "data_type": "INT", "nullable": false}]
+                }));
+            source.push_str(
+                r#"
+[[tables]]
+name = { schema = "APP", name = "DUAL" }
+ddl = "CREATE TABLE DUAL (X INT)"
+rows = 1
+columns = [{ name = "X", data_type = "INT", nullable = false }]
+"#,
+            );
+        }
+        fs::write(&json, serde_json::to_vec(&export)?)?;
+        fs::write(&toml, &source)?;
+        for path in [&json, &toml] {
+            let output = preview(path)?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: Value = serde_json::from_slice(&output.stdout)?;
+            let tables = report["query"]["tables"].as_array().unwrap();
+            assert_eq!(tables.iter().any(|t| t["name"] == "DUAL"), local);
+            assert_eq!(tables.len(), if local { 3 } else { 2 });
+        }
+    }
+    Ok(())
+}

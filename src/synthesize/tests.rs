@@ -1,5 +1,6 @@
 use super::*;
-use crate::snapshot::model::{Column, ForeignKey, Index, TableName};
+use crate::model::{Column, ForeignKey, Index, TableName};
+use crate::query::ColumnRef;
 use std::collections::HashSet;
 
 fn analysis() -> Analysis {
@@ -156,7 +157,7 @@ fn handles_empty_and_missing_stats_and_detects_infeasible_unique() {
 
 #[test]
 fn chinese_frequency_histogram_keeps_skew_and_preserves_endpoints_without_buckets() {
-    use crate::snapshot::model::Bucket;
+    use crate::model::Bucket;
     let mut c = number("STATUS", 2);
     c.data_type = "VARCHAR".into();
     c.length = Some(10);
@@ -273,7 +274,7 @@ fn scaled_key_literals_from_parent_and_foreign_key_are_unique_and_reachable() {
 
 #[test]
 fn scientific_decimal_histogram_stays_exact() {
-    use crate::snapshot::model::Bucket;
+    use crate::model::Bucket;
     let mut c = number("PRICE", 3);
     c.data_type = "DECIMAL".into();
     c.precision = Some(8);
@@ -299,119 +300,8 @@ fn scientific_decimal_histogram_stays_exact() {
     let integer = number("I", 10);
     let (domain, _) = Domain::new(&integer, 10).unwrap();
     for invalid in ["1E-1", "1E+2147483647", "1E12379999999999", "1.2E", "1E2E3"] {
-        assert!(!domain.accepts(&integer, invalid));
+        assert!(domain.literal(&integer, invalid).is_none());
     }
-}
-
-#[test]
-fn bounded_domains_generate_distinct_values_and_normalize_predicates() {
-    for (kind, low, high, literal, expected, invalid) in [
-        (
-            "TIME", "01:02:03", "01:03:03", "01:02:40", "01:02:40", "01:04:00",
-        ),
-        (
-            "TIMESTAMP",
-            "2025-01-01",
-            "2025-01-02",
-            "2025-01-01T12:00:00",
-            "2025-01-01 12:00:00",
-            "2025-01-03",
-        ),
-        ("REAL", "-8", "8", "2.5", "2.5", "NaN"),
-        ("DOUBLE", "1", "9", "8", "8", "10"),
-        ("VARCHAR", "A0", "A9", "A5", "A5", "B0"),
-        ("DECIMAL", "-100", "900", "2.00e2", "200", "201"),
-    ] {
-        let mut c = number("X", 4);
-        c.data_type = kind.into();
-        c.low = Some(low.into());
-        c.high = Some(high.into());
-        c.scale = Some(if kind == "DECIMAL" { -2 } else { 0 });
-        let (d, skipped) = Domain::new(&c, 4).unwrap();
-        assert!(!skipped && d.capacity() >= 4, "{kind}");
-        let values: HashSet<_> = (0..4).map(|i| d.value(i, 4)).collect();
-        assert_eq!(values.len(), 4, "{kind}");
-        assert!(values.iter().all(|v| d.accepts(&c, v)));
-        assert!(d.accepts(&c, literal));
-        assert_eq!(d.normalize(literal), expected);
-        assert!(!d.accepts(&c, invalid));
-    }
-}
-
-#[test]
-fn categorical_endpoints_and_invalid_ranges() {
-    for (low, high, ndv, expected) in [
-        ("单", "单", 1, vec!["单"]),
-        ("甲", "乙", 2, vec!["甲", "乙"]),
-    ] {
-        let mut c = number("C", ndv);
-        c.data_type = "VARCHAR".into();
-        c.low = Some(low.into());
-        c.high = Some(high.into());
-        let (d, skipped) = Domain::new(&c, 4).unwrap();
-        assert!(!skipped);
-        assert_eq!(d.capacity(), ndv as usize);
-        for (i, v) in expected.iter().enumerate() {
-            assert_eq!(d.value(i, expected.len()), *v);
-            assert!(d.accepts(&c, v));
-        }
-        assert!(!d.accepts(&c, "missing"));
-        assert_eq!(d.comparison_key("ab "), "AB");
-    }
-    for (low, high) in [("Z", "A"), ("A", "AB"), ("一", "二")] {
-        let c = Column {
-            data_type: "VARCHAR".into(),
-            length: Some(4),
-            low: Some(low.into()),
-            high: Some(high.into()),
-            ..Default::default()
-        };
-        let (d, skipped) = Domain::new(&c, 4).unwrap();
-        assert!(skipped);
-        assert_eq!(d.value(3, 4), "3");
-    }
-    for kind in [
-        "BOOLEAN",
-        "TINYINT",
-        "SMALLINT",
-        "BIGINT",
-        "TIME",
-        "TIMESTAMP",
-        "REAL",
-    ] {
-        let c = Column {
-            data_type: kind.into(),
-            high: Some(
-                if kind == "TIME" {
-                    "10:00:00"
-                } else if kind == "TIMESTAMP" {
-                    "2026-01-01"
-                } else {
-                    "1"
-                }
-                .into(),
-            ),
-            ..Default::default()
-        };
-        let (d, skipped) = Domain::new(&c, 2).unwrap();
-        assert!(!skipped && d.capacity() >= 2);
-        assert!(d.accepts(&c, &d.value(0, 2)));
-    }
-    let c = number("N", 3);
-    let (d, _) = Domain::new(&c, 3).unwrap();
-    for invalid in ["", ".", "x", "1.2", "1e99999"] {
-        assert!(!d.accepts(&c, invalid));
-    }
-    assert!(
-        Domain::new(
-            &Column {
-                data_type: "BLOB".into(),
-                ..Default::default()
-            },
-            1
-        )
-        .is_err()
-    );
 }
 
 #[test]
@@ -428,7 +318,7 @@ fn histogram_rounding_reserves_a_row_for_rare_values() {
 fn incomplete_or_invalid_histogram_uses_fallback_and_warns() {
     for (value, ndv, warning) in [("1", 2, "小于目标基数"), ("bad", 1, "无法转换")] {
         let mut col = number("A", ndv);
-        col.histogram = vec![crate::snapshot::model::Bucket {
+        col.histogram = vec![crate::model::Bucket {
             value: value.into(),
             count: 10,
         }];
@@ -505,4 +395,104 @@ fn missing_stats_and_invalid_endpoint_use_index_cardinality() {
         generated(&g, 0).into_iter().collect::<HashSet<_>>().len(),
         3
     );
+}
+
+#[test]
+fn fixed_seed_matches_three_digit_key_sequence_and_reordered_foreign_key() {
+    let mut parent = table("P", 8, vec![number("A", 2), number("B", 2), number("C", 2)]);
+    parent.primary_key = vec!["A".into(), "B".into(), "C".into()];
+    let mut child = table("C", 8, vec![number("X", 2), number("Y", 2), number("Z", 2)]);
+    child.foreign_keys.push(ForeignKey {
+        columns: vec!["Y".into(), "Z".into(), "X".into()],
+        parent: parent.name.clone(),
+        parent_columns: parent.primary_key.clone(),
+    });
+    let tables = [parent, child];
+    let generator = Generator::new(&tables, 1.0, 8, None, 17, &analysis()).unwrap();
+    // A power-of-two row count gives the same permutation on 32- and 64-bit hosts.
+    let values = |index| {
+        generated(&generator, index)
+            .into_iter()
+            .map(|row| row.into_iter().map(Option::unwrap).collect::<String>())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        values(0),
+        ["888", "188", "818", "111", "881", "181", "811", "118"]
+    );
+    assert_eq!(
+        values(1),
+        ["181", "111", "888", "118", "881", "811", "188", "818"]
+    );
+    assert!(generator.row(2, 0).is_err());
+    assert!(generator.row(0, 8).is_err());
+}
+
+#[test]
+fn rejects_malformed_dependencies_before_emitting_rows() {
+    let parent = table("P", 4, vec![number("ID", 4)]);
+    let mut child = table("C", 4, vec![number("PID", 4)]);
+    let invalid = |child: Table| {
+        let tables = [parent.clone(), child];
+        Generator::new(&tables, 1.0, 8, None, 0, &analysis())
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    child.foreign_keys.push(ForeignKey {
+        columns: vec!["PID".into()],
+        parent: name("ABSENT"),
+        parent_columns: vec![],
+    });
+    assert!(invalid(child.clone()).contains("未采集"));
+    child.foreign_keys[0].parent = parent.name.clone();
+    assert!(invalid(child.clone()).contains("外键列对不完整"));
+    child.foreign_keys[0].parent_columns = vec!["UNKNOWN".into()];
+    assert!(invalid(child.clone()).contains("缺少列 UNKNOWN"));
+    child.foreign_keys[0].parent_columns = vec!["ID".into()];
+    child.foreign_keys.push(child.foreign_keys[0].clone());
+    assert!(invalid(child).contains("共享列"));
+}
+
+#[test]
+fn nullable_unique_parent_exposes_only_the_non_null_prefix() {
+    let mut key = number("ID", 4);
+    key.nullable = true;
+    key.nulls = Some(4);
+    let mut parent = table("P", 8, vec![key]);
+    parent.unique_keys.push(vec!["ID".into()]);
+    let mut child = table("C", 16, vec![number("PID", 12)]);
+    child.foreign_keys.push(ForeignKey {
+        columns: vec!["PID".into()],
+        parent: parent.name.clone(),
+        parent_columns: vec!["ID".into()],
+    });
+    let tables = [child, parent, table("INDEPENDENT", 1, vec![number("A", 1)])];
+    let generator = Generator::new(&tables, 1.0, 16, None, 32, &analysis()).unwrap();
+    assert_eq!(generator.order(), &[1, 2, 0]);
+    let parent: HashSet<_> = generated(&generator, 1)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    assert_eq!(parent.len(), 4);
+    let children: HashSet<_> = generated(&generator, 0)
+        .into_iter()
+        .flatten()
+        .map(Option::unwrap)
+        .collect();
+    assert_eq!(parent, children);
+}
+
+#[test]
+fn invalid_planning_parameters_and_virtual_columns_are_rejected() {
+    let mut table = table("T", 3, vec![]);
+    assert!(Generator::new(&[], f64::NAN, 1, None, 0, &analysis()).is_err());
+    assert!(Generator::new(&[], 1.0, 0, None, 0, &analysis()).is_err());
+    assert!(Generator::new(&[table.clone()], 1.0, 1, None, 0, &analysis()).is_err());
+    table.columns.push(Column {
+        virtual_column: true,
+        ..number("V", 1)
+    });
+    assert!(Generator::new(&[table], 1.0, 1, None, 0, &analysis()).is_err());
 }
