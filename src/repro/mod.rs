@@ -1,21 +1,26 @@
-//! Offline two-table reproduction. Only counts and mapped plan fields leave the source site.
+//! Only counts, role numbers and approved plan fields cross the reproduction boundary.
+//! Production and test sites supply their own names through a local layout.
 mod plan;
 mod sql;
 mod stats;
 
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
-use crate::snapshot::{
-    ExecutionPlan, Snapshot,
+use crate::{
     files::{extension, json as read, records},
     model::TableName,
+    snapshot::{ExecutionPlan, Snapshot},
 };
-use plan::{Node, RuntimeNode, nodes, runtime};
-use stats::{TableStats, stats, validate_stats};
 
-#[derive(Deserialize, Serialize)]
+use plan::{Node, RuntimeNode, runtime};
+use stats::TableStats;
+
+const CASE_VERSION: u32 = 2;
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Layout {
     parent: TableName,
@@ -47,45 +52,44 @@ impl Layout {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
-        let l = self;
         let names = [
-            &l.parent.schema,
-            &l.parent.name,
-            &l.child.schema,
-            &l.child.name,
-            &l.parent_id,
-            &l.child_id,
-            &l.foreign_key,
-            &l.filter_a,
-            &l.filter_b,
+            &self.parent.schema,
+            &self.parent.name,
+            &self.child.schema,
+            &self.child.name,
+            &self.parent_id,
+            &self.child_id,
+            &self.foreign_key,
+            &self.filter_a,
+            &self.filter_b,
         ];
         ensure!(
             names
                 .into_iter()
-                .chain(&l.indexes)
+                .chain(&self.indexes)
                 .all(|s| !s.trim().is_empty() && !s.contains(char::is_control)),
             "布局中的表、列、模式和索引名称不能为空或包含控制字符"
         );
         ensure!(
-            l.parent.name != l.child.name
-                && l.filter_a != l.filter_b
-                && l.parent_id != l.filter_a
-                && l.parent_id != l.filter_b
-                && l.child_id != l.foreign_key,
+            self.parent.name != self.child.name
+                && self.filter_a != self.filter_b
+                && self.parent_id != self.filter_a
+                && self.parent_id != self.filter_b
+                && self.child_id != self.foreign_key,
             "布局中的角色需要不同的表和列"
         );
         ensure!(
-            l.indexes
+            self.indexes
                 .iter()
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
-                == l.indexes.len(),
+                == self.indexes.len(),
             "重复索引角色"
         );
         Ok(())
     }
 
-    fn stat_columns(&self) -> [(&TableName, Vec<&String>); 2] {
+    fn stat_columns(&self) -> [(&TableName, Vec<&str>); 2] {
         [
             (
                 &self.parent,
@@ -95,6 +99,7 @@ impl Layout {
         ]
     }
 }
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 struct Group {
@@ -108,12 +113,8 @@ struct Group {
     parents: u64,
 }
 
-fn read_groups(path: &Path) -> Result<Vec<Group>> {
-    groups(records(path, &["a", "b", "fanout", "parents"])?)
-}
-
-fn groups(mut rows: Vec<Group>) -> Result<Vec<Group>> {
-    rows.sort();
+fn validate_groups(mut rows: Vec<Group>) -> Result<Vec<Group>> {
+    rows.sort_unstable();
     let mut parents = 0u64;
     let mut children = 0u64;
     for g in &rows {
@@ -148,40 +149,58 @@ pub(crate) struct Case {
     plan: Vec<Node>,
 }
 
-impl Case {
-    pub(crate) fn pack(
-        layout: &Layout,
-        snapshot: &Path,
-        groups: &Path,
-        incident_plan: Option<&Path>,
-        metrics: Option<&Path>,
-    ) -> Result<Self> {
-        let snapshot = Snapshot::read(snapshot)?;
-        let historical = incident_plan.map(ExecutionPlan::read).transpose()?;
-        let plan = nodes(historical.as_ref().unwrap_or(&snapshot.source_plan), layout)?;
-        Ok(Self {
-            version: 2,
-            incident_plan: historical.is_some(),
-            groups: read_groups(groups)?,
-            stats: stats(&snapshot, layout)?,
-            runtime: runtime(metrics, plan.len())?,
+/// The same input set is used to capture a baseline and measure the target.
+pub(crate) struct Sources {
+    pub snapshot: PathBuf,
+    pub groups: PathBuf,
+    pub incident_plan: Option<PathBuf>,
+    pub runtime: Option<PathBuf>,
+}
+
+impl Sources {
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &Path> {
+        [self.snapshot.as_path(), self.groups.as_path()]
+            .into_iter()
+            .chain(self.incident_plan.as_deref())
+            .chain(self.runtime.as_deref())
+    }
+
+    pub(crate) fn capture(&self, layout: &Layout) -> Result<Case> {
+        let snapshot = Snapshot::read(&self.snapshot)?;
+        let groups = records(&self.groups, &["a", "b", "fanout", "parents"])?;
+        let incident = self
+            .incident_plan
+            .as_deref()
+            .map(ExecutionPlan::read)
+            .transpose()?;
+        let plan = plan::nodes(incident.as_ref().unwrap_or(&snapshot.source_plan), layout)?;
+        let stats = stats::collect(&snapshot, layout)?;
+        stats::validate_stats(&stats, layout)?;
+        Ok(Case {
+            runtime: runtime(self.runtime.as_deref(), plan.len())?,
+            version: CASE_VERSION,
+            incident_plan: incident.is_some(),
+            groups: validate_groups(groups)?,
+            stats,
             plan,
         })
     }
+}
 
-    /// Upgrade the legacy child statistics once, then validate the whole case
-    /// before either comparison or the first byte of a load script.
+impl Case {
+    // Validate the entire case before emitting any SQL or comparison results.
     pub(crate) fn read(path: &Path, layout: &Layout) -> Result<Self> {
         let mut case: Self = read(path)?;
-        ensure!(matches!(case.version, 1 | 2), "不支持的复现包版本");
+        ensure!(
+            matches!(case.version, 1 | CASE_VERSION),
+            "不支持的复现包版本"
+        );
         if case.version == 1 {
-            let child = case.stats.get_mut(1).context("旧版复现包缺少明细表统计")?;
-            ensure!(child.columns.len() == 2, "旧版明细表列统计格式错误");
-            child.columns.remove(0);
-            case.version = 2;
+            stats::upgrade_v1(&mut case.stats)?;
+            case.version = CASE_VERSION;
         }
-        case.groups = groups(case.groups)?;
-        validate_stats(&case.stats, layout)?;
+        case.groups = validate_groups(case.groups)?;
+        stats::validate_stats(&case.stats, layout)?;
         ensure!(!case.plan.is_empty(), "复现包中的执行计划为空");
         for node in &case.plan {
             node.validate(layout)?;
@@ -195,27 +214,17 @@ impl Case {
         Ok(case)
     }
 
-    pub(crate) fn compare(
-        self,
-        layout: &Layout,
-        snapshot: &Path,
-        groups: &Path,
-        metrics: Option<&Path>,
-    ) -> Result<Comparison> {
-        let snapshot = Snapshot::read(snapshot)?;
-        let target = nodes(&snapshot.source_plan, layout)?;
-        let target_runtime = runtime(metrics, target.len())?;
-        let target_stats = stats(&snapshot, layout)?;
-        Ok(Comparison {
+    pub(crate) fn compare(self, target: Self) -> Comparison {
+        Comparison {
             incident_plan: self.incident_plan,
             baseline_runtime: self.runtime,
-            target_runtime,
-            operator_differences: plan::differences(self.plan, target),
-            compared_stats_equal: self.stats == target_stats,
+            target_runtime: target.runtime,
+            operator_differences: plan::differences(self.plan, target.plan),
+            compared_stats_equal: self.stats == target.stats,
             baseline_stats: self.stats,
-            target_stats,
-            groups_equal: self.groups == read_groups(groups)?,
-        })
+            target_stats: target.stats,
+            groups_equal: self.groups == target.groups,
+        }
     }
 }
 

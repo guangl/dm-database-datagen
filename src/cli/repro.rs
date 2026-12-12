@@ -1,13 +1,13 @@
-use crate::repro::{Case, Layout};
+use std::path::{Path, PathBuf};
+
 use anyhow::Result;
 use clap::Subcommand;
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-};
+
+use super::output;
+use crate::repro::{Case, Layout, Sources};
 
 #[derive(Subcommand)]
-pub enum Action {
+pub(super) enum Action {
     /// 生成生产域内执行的分组计数查询，绑定 :a 和 :b
     Profile {
         #[arg(long)]
@@ -53,39 +53,24 @@ pub enum Action {
     },
 }
 
-impl Action {
-    pub(super) fn inputs(&self) -> Vec<&Path> {
-        let paths = match self {
-            Self::Profile { layout } => vec![layout],
-            Self::Pack {
-                snapshot,
-                layout,
-                groups,
-                incident_plan,
-                runtime,
-            } => [snapshot, layout, groups]
-                .into_iter()
-                .chain(incident_plan.iter())
-                .chain(runtime.iter())
-                .collect(),
-            Self::Sql { case, layout, .. } => vec![case, layout],
-            Self::Compare {
-                case,
-                snapshot,
-                layout,
-                groups,
-                runtime,
-            } => [case, snapshot, layout, groups]
-                .into_iter()
-                .chain(runtime.iter())
-                .collect(),
-        };
-        paths.into_iter().map(PathBuf::as_path).collect()
-    }
+pub(super) fn pack(
+    sources: Sources,
+    layout: Layout,
+    layout_path: &Path,
+    output: Option<&Path>,
+) -> Result<()> {
+    output::write(output, sources.paths().chain([layout_path]), |out| {
+        let case = sources.capture(&layout)?;
+        Ok(serde_json::to_writer_pretty(out, &case)?)
+    })
+}
 
-    pub(super) fn run(&self, out: &mut dyn Write) -> Result<()> {
+impl Action {
+    pub(super) fn run(self, output: Option<&Path>) -> Result<()> {
         match self {
-            Self::Profile { layout } => Layout::read(layout)?.profile(out),
+            Self::Profile { layout } => output::write(output, [layout.as_path()], |out| {
+                Layout::read(&layout)?.profile(out)
+            }),
             Self::Pack {
                 snapshot,
                 layout,
@@ -93,24 +78,22 @@ impl Action {
                 incident_plan,
                 runtime,
             } => {
-                let case = Case::pack(
-                    &Layout::read(layout)?,
+                let sources = Sources {
                     snapshot,
                     groups,
-                    incident_plan.as_deref(),
-                    runtime.as_deref(),
-                )?;
-                Ok(serde_json::to_writer_pretty(out, &case)?)
+                    incident_plan,
+                    runtime,
+                };
+                pack(sources, Layout::read(&layout)?, &layout, output)
             }
             Self::Sql {
                 case,
                 layout,
                 stats_after,
-            } => {
-                let layout = Layout::read(layout)?;
-                let case = Case::read(case, &layout)?;
-                layout.load(&case, *stats_after, out)
-            }
+            } => output::write(output, [case.as_path(), layout.as_path()], |out| {
+                let layout = Layout::read(&layout)?;
+                Case::read(&case, &layout)?.write_sql(&layout, stats_after, out)
+            }),
             Self::Compare {
                 case,
                 snapshot,
@@ -118,10 +101,25 @@ impl Action {
                 groups,
                 runtime,
             } => {
-                let layout = Layout::read(layout)?;
-                let case = Case::read(case, &layout)?;
-                let report = case.compare(&layout, snapshot, groups, runtime.as_deref())?;
-                Ok(serde_json::to_writer_pretty(out, &report)?)
+                let sources = Sources {
+                    snapshot,
+                    groups,
+                    incident_plan: None,
+                    runtime,
+                };
+                output::write(
+                    output,
+                    sources.paths().chain([case.as_path(), layout.as_path()]),
+                    |out| {
+                        let layout = Layout::read(&layout)?;
+                        let baseline = Case::read(&case, &layout)?;
+                        let target = sources.capture(&layout)?;
+                        Ok(serde_json::to_writer_pretty(
+                            out,
+                            &baseline.compare(target),
+                        )?)
+                    },
+                )
             }
         }
     }

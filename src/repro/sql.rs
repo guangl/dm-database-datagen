@@ -1,7 +1,20 @@
-use super::{Case, Layout, TableStats};
-use crate::snapshot::model::quote;
-use anyhow::{Context, Result, ensure};
 use std::io::Write;
+
+use anyhow::{Context, Result, ensure};
+
+use super::{Case, Group, Layout, TableStats};
+use crate::model::quote;
+
+impl Case {
+    pub(crate) fn write_sql(
+        &self,
+        layout: &Layout,
+        stats_after: Option<u64>,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        layout.load(&self.groups, &self.stats, stats_after, out)
+    }
+}
 
 impl Layout {
     pub(crate) fn profile(&self, out: &mut dyn Write) -> Result<()> {
@@ -19,6 +32,7 @@ impl Layout {
         writeln!(out, "{};", query.trim_end())?;
         Ok(())
     }
+
     fn gather(&self, stats: &[TableStats], out: &mut dyn Write) -> Result<()> {
         let literal = |name: &str| name.replace('\'', "''");
         for ((table, columns), baseline) in self.stat_columns().into_iter().zip(stats) {
@@ -52,14 +66,14 @@ impl Layout {
         }
         Ok(())
     }
-    pub(crate) fn load(
+
+    fn load(
         &self,
-        case: &Case,
+        rows: &[Group],
+        stats: &[TableStats],
         stats_after: Option<u64>,
         out: &mut dyn Write,
     ) -> Result<()> {
-        let rows = &case.groups;
-        let stats = &case.stats;
         let total = rows.iter().map(|g| g.parents).sum();
         let gather_at = stats_after.unwrap_or(total);
         ensure!(gather_at <= total, "统计采集位置超出父表行数");
@@ -70,6 +84,12 @@ impl Layout {
                 v.to_string()
             }
         };
+        let mut parent = 0u64;
+        if gather_at == 0 {
+            self.gather(stats, out)?;
+        }
+        let mut child = 0u64;
+
         let parent_insert = format!(
             "INSERT INTO {} ({},{},{}) VALUES",
             self.parent,
@@ -83,18 +103,13 @@ impl Layout {
             quote(&self.child_id),
             quote(&self.foreign_key)
         );
-        let mut parent = 0u64;
-        if gather_at == 0 {
-            self.gather(stats, out)?;
-        }
-        let mut child = 0;
-        for g in rows {
-            let (a, b) = (val(g.a), val(g.b));
-            for _ in 0..g.parents {
+        for group in rows {
+            let (a, b) = (val(group.a), val(group.b));
+            for _ in 0..group.parents {
                 parent += 1;
                 writeln!(out, "{parent_insert} ({parent},{a},{b});")?;
-                for _ in 0..g.fanout {
-                    child += 1i64;
+                for _ in 0..group.fanout {
+                    child += 1;
                     writeln!(out, "{child_insert} ({child},{parent});")?;
                 }
                 if parent == gather_at {

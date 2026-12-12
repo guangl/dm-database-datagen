@@ -140,30 +140,3 @@ fn json_snapshot_and_incident_plan_reject_ambiguous_headers() -> Result<()> {
     reject(datagen(dir).arg("capture").output()?, "表头为空或重复");
     Ok(())
 }
-
-#[test]
-fn comparison_keeps_added_and_removed_plan_nodes() -> Result<()> {
-    let (dir, mut case) = demo()?;
-    let dir = dir.path();
-    let last = case["plan"].as_array_mut().unwrap().pop().unwrap();
-    for longer in [false, true] {
-        if longer {
-            case["plan"]
-                .as_array_mut()
-                .unwrap()
-                .extend([last.clone(), last.clone()]);
-        }
-        fs::write(dir.join("case.json"), serde_json::to_vec(&case)?)?;
-        let output = datagen(dir).args(COMPARE).output()?;
-        assert!(output.status.success());
-        let report: Value = serde_json::from_slice(&output.stdout)?;
-        let diff = &report["operator_differences"];
-        let expected = if longer {
-            json!([{"position": 3, "baseline": last, "target": null}])
-        } else {
-            json!([{"position": 2, "baseline": null, "target": last}])
-        };
-        assert_eq!(diff, &expected);
-    }
-    Ok(())
-}

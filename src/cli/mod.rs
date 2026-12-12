@@ -5,15 +5,14 @@ mod output;
 mod plugin;
 mod repro;
 
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
-use tempfile::NamedTempFile;
 
 #[derive(Parser)]
 #[command(name = "datagen", bin_name = "datagen", version, about)]
@@ -77,45 +76,14 @@ enum Command {
     PluginInfo,
 }
 
-fn init() -> Result<()> {
-    ensure!(
-        !Path::new("datagen.toml").try_exists()?,
-        "datagen.toml 已存在"
-    );
-    // Install the config last so an interrupted init can be retried.
-    for (path, contents) in [
-        (
-            "snapshot.toml",
-            include_str!("../../examples/snapshot.toml"),
-        ),
-        ("groups.csv", include_str!("../../examples/groups.csv")),
-        ("datagen.toml", include_str!("../../examples/datagen.toml")),
-    ] {
-        let mut file = NamedTempFile::new_in(".")?;
-        file.write_all(contents.as_bytes())?;
-        if let Err(error) = file.persist_noclobber(path) {
-            if path != "datagen.toml"
-                && error.error.kind() == io::ErrorKind::AlreadyExists
-                && Path::new(path).is_file()
-            {
-                continue;
-            }
-            return Err(error).with_context(|| format!("无法新建 {path}"));
-        }
-    }
-    Ok(())
-}
-
 fn run(command: Command) -> Result<()> {
     match command {
-        Command::Init => init(),
-        Command::Capture { config, output } => config::run(
+        Command::Init => config::init(),
+        Command::Capture { config, output } => config::capture(
             config.as_deref().unwrap_or(Path::new("datagen.toml")),
             output,
         ),
-        Command::Repro { action, output } => {
-            output::write(output.as_deref(), action.inputs(), |out| action.run(out))
-        }
+        Command::Repro { action, output } => action.run(output.as_deref()),
         Command::FromSql { options, output } => {
             output::write(output.as_deref(), options.input(), |out| options.run(out))
         }

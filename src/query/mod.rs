@@ -1,18 +1,19 @@
+//! Read-only SQL analysis for direct CLI input and snapshots.
+mod bindings;
+mod hints;
 pub(crate) mod input;
-mod parser;
+mod parse;
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use serde::Serialize;
-use sqlparser::ast::{
-    BinaryOperator, Expr, Ident, InTarget, JoinConstraint, JoinOperator, ObjectNamePart, Query,
-    Select, SetExpr, TableFactor, TableWithJoins, TypedString, UnaryOperator, Value, Visit,
-    Visitor,
-};
+use sqlparser::ast::{Expr, Query, Value, Visit, Visitor};
 
-use crate::snapshot::model::TableName;
+use crate::model::TableName;
+use bindings::{Resolver, ident};
+use hints::Hints;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct ColumnRef {
@@ -29,13 +30,12 @@ pub struct Analysis {
 }
 
 pub fn analyze(sql: &str, default_schema: &str) -> Result<Analysis> {
-    let (sql, query) = parser::parse(sql)?;
+    let (sql, query) = parse::parse(sql)?;
     let mut visitor = Analyzer {
         default_schema,
         scopes: vec![],
         tables: BTreeSet::new(),
-        equalities: BTreeSet::new(),
-        literals: BTreeSet::new(),
+        hints: Hints::default(),
     };
     if let ControlFlow::Break(err) = query.visit(&mut visitor) {
         return Err(err);
@@ -44,32 +44,16 @@ pub fn analyze(sql: &str, default_schema: &str) -> Result<Analysis> {
     Ok(Analysis {
         sql: sql.to_owned(),
         tables: visitor.tables.into_iter().collect(),
-        equalities: visitor.equalities.into_iter().collect(),
-        literals: visitor.literals.into_iter().collect(),
+        equalities: visitor.hints.equalities.into_iter().collect(),
+        literals: visitor.hints.literals.into_iter().collect(),
     })
-}
-
-fn ident(id: &Ident) -> String {
-    if id.quote_style.is_some() {
-        id.value.clone()
-    } else {
-        id.value.to_uppercase()
-    }
-}
-
-/// Direct CTE children are visited in declaration order, before the query body.
-/// A definition sees its own name (DM allows recursion without RECURSIVE) and earlier CTEs.
-struct Scope {
-    visible: BTreeSet<String>,
-    pending: std::vec::IntoIter<String>,
 }
 
 struct Analyzer<'a> {
     default_schema: &'a str,
     scopes: Vec<Scope>,
     tables: BTreeSet<TableName>,
-    equalities: BTreeSet<(ColumnRef, ColumnRef)>,
-    literals: BTreeSet<(ColumnRef, String)>,
+    hints: Hints,
 }
 
 impl Visitor for Analyzer<'_> {
@@ -95,10 +79,40 @@ impl Visitor for Analyzer<'_> {
     }
 }
 
-struct Binding {
-    qualifier: Option<String>,
-    table: Option<TableName>,
-    aliased: bool,
+/// sqlparser visits CTE definitions in declaration order before other children.
+/// A definition can see itself (even without RECURSIVE) and earlier siblings.
+struct Scope {
+    aliases: Vec<String>,
+    entered: usize,
+}
+
+impl Scope {
+    fn enter(query: &Query, ancestors: &mut [Scope]) -> Self {
+        if let Some(parent) = ancestors.last_mut() {
+            parent.entered = (parent.entered + 1).min(parent.aliases.len());
+        }
+        let aliases = query
+            .with
+            .iter()
+            .flat_map(|w| &w.cte_tables)
+            .map(|cte| ident(&cte.alias.name))
+            .collect();
+        Self {
+            aliases,
+            entered: 0,
+        }
+    }
+
+    fn visible<'a>(&'a self, ancestors: &'a [Scope]) -> BTreeSet<&'a str> {
+        // The body sees every local CTE but only those visible at the point
+        // where this query occurs in the outer scopes.
+        ancestors
+            .iter()
+            .flat_map(|scope| &scope.aliases[..scope.entered])
+            .chain(&self.aliases)
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 impl Analyzer<'_> {
@@ -111,280 +125,17 @@ impl Analyzer<'_> {
             query.settings.is_none() && query.format_clause.is_none(),
             "不支持此查询选项"
         );
-        let inherited = if let Some(parent) = self.scopes.last_mut() {
-            parent.visible.extend(parent.pending.next());
-            parent.visible.clone()
-        } else {
-            BTreeSet::new()
-        };
-        let aliases: Vec<_> = query
-            .with
-            .iter()
-            .flat_map(|w| &w.cte_tables)
-            .map(|cte| ident(&cte.alias.name))
-            .collect();
-        let mut visible = inherited.clone();
-        visible.extend(aliases.iter().cloned());
-        self.body(&query.body, &visible)?;
-        self.scopes.push(Scope {
-            visible: inherited,
-            pending: aliases.into_iter(),
-        });
+        let scope = Scope::enter(query, &mut self.scopes);
+        Resolver {
+            default_schema: self.default_schema,
+            ctes: scope.visible(&self.scopes),
+            tables: &mut self.tables,
+            hints: &mut self.hints,
+        }
+        .body(&query.body)?;
+        self.scopes.push(scope);
         Ok(())
     }
-
-    fn body(&mut self, body: &SetExpr, ctes: &BTreeSet<String>) -> Result<()> {
-        match body {
-            SetExpr::Select(select) => self.select(select, ctes),
-            SetExpr::SetOperation { left, right, .. } => {
-                self.body(left, ctes)?;
-                self.body(right, ctes)
-            }
-            SetExpr::Query(_) => Ok(()), // The visitor enters the nested query in its own scope.
-            _ => bail!("查询体只支持 SELECT 和集合运算"),
-        }
-    }
-
-    fn select(&mut self, select: &Select, ctes: &BTreeSet<String>) -> Result<()> {
-        ensure!(select.into.is_none(), "不支持 SELECT INTO");
-        ensure!(select.lateral_views.is_empty(), "不支持 LATERAL VIEW");
-        let mut bindings = Vec::new();
-        for from in &select.from {
-            bindings.extend(self.joined(from, ctes)?);
-        }
-        if let Some(condition) = &select.selection {
-            self.hints(condition, &bindings);
-        }
-        Ok(())
-    }
-
-    fn joined(&mut self, from: &TableWithJoins, ctes: &BTreeSet<String>) -> Result<Vec<Binding>> {
-        let mut bindings = self.bind(&from.relation, ctes)?;
-        for join in &from.joins {
-            let left_len = bindings.len();
-            bindings.extend(self.bind(&join.relation, ctes)?);
-            let condition = match &join.join_operator {
-                JoinOperator::Join(c)
-                | JoinOperator::Inner(c)
-                | JoinOperator::Left(c)
-                | JoinOperator::LeftOuter(c)
-                | JoinOperator::Right(c)
-                | JoinOperator::RightOuter(c)
-                | JoinOperator::FullOuter(c) => c,
-                JoinOperator::CrossJoin(JoinConstraint::None) => continue,
-                _ => bail!("不支持此 JOIN 类型"),
-            };
-            match condition {
-                JoinConstraint::On(condition) => self.hints(condition, &bindings),
-                JoinConstraint::Using(keys) => {
-                    // Either side can contain multiple relations. Only use unambiguous hints.
-                    let (left, right) = bindings.split_at(left_len);
-                    for key in keys {
-                        let [ObjectNamePart::Identifier(id)] = key.0.as_slice() else {
-                            bail!("USING 仅支持列名：{key}");
-                        };
-                        let parts = std::slice::from_ref(id);
-                        if let (Some(a), Some(b)) =
-                            (resolve_column(parts, left), resolve_column(parts, right))
-                        {
-                            self.join_hint(a, b);
-                        }
-                    }
-                }
-                JoinConstraint::UsingAlias(..) => bail!("不支持带别名的 USING 子句"),
-                JoinConstraint::Natural | JoinConstraint::None => (),
-            }
-        }
-        Ok(bindings)
-    }
-
-    fn bind(&mut self, factor: &TableFactor, ctes: &BTreeSet<String>) -> Result<Vec<Binding>> {
-        match factor {
-            TableFactor::Table {
-                name,
-                alias,
-                args,
-                with_hints,
-                version,
-                with_ordinality,
-                partitions,
-                json_path,
-                sample,
-                index_directives,
-                inheritance,
-            } => {
-                ensure!(
-                    args.is_none()
-                        && with_hints.is_empty()
-                        && version.is_none()
-                        && !with_ordinality
-                        && partitions.is_empty()
-                        && json_path.is_none()
-                        && sample.is_none()
-                        && index_directives.is_empty()
-                        && inheritance.is_none(),
-                    "只支持普通基表引用：{name}"
-                );
-                let (schema, name, is_cte) = match name.0.as_slice() {
-                    [ObjectNamePart::Identifier(table)] => {
-                        let name = ident(table);
-                        let is_cte = ctes.contains(&name);
-                        (self.default_schema.to_owned(), name, is_cte)
-                    }
-                    [
-                        ObjectNamePart::Identifier(schema),
-                        ObjectNamePart::Identifier(table),
-                    ] => (ident(schema), ident(table), false),
-                    _ => bail!("只支持 表名 或 模式名.表名：{name}"),
-                };
-                let qualifier = Some(
-                    alias
-                        .as_ref()
-                        .map_or_else(|| name.clone(), |a| ident(&a.name)),
-                );
-                let mut table = None;
-                if !is_cte {
-                    let physical = TableName { schema, name };
-                    self.tables.insert(physical.clone());
-                    if alias.as_ref().is_none_or(|a| a.columns.is_empty()) {
-                        table = Some(physical);
-                    }
-                }
-                Ok(vec![Binding {
-                    qualifier,
-                    table,
-                    aliased: alias.is_some(),
-                }])
-            }
-            TableFactor::Derived {
-                alias,
-                sample: None,
-                ..
-            }
-            | TableFactor::NestedJoin { alias, .. } => {
-                if let TableFactor::NestedJoin {
-                    table_with_joins, ..
-                } = factor
-                {
-                    let children = self.joined(table_with_joins, ctes)?;
-                    if alias.is_none() {
-                        return Ok(children);
-                    }
-                }
-                Ok(vec![Binding {
-                    qualifier: alias.as_ref().map(|a| ident(&a.name)),
-                    table: None,
-                    aliased: true,
-                }])
-            }
-            _ => bail!("不支持此 FROM 表达式，请使用基表、CTE 或派生表"),
-        }
-    }
-
-    fn hints(&mut self, expr: &Expr, bindings: &[Binding]) {
-        match expr {
-            Expr::Nested(inner) => self.hints(inner, bindings),
-            Expr::BinaryOp {
-                left,
-                op: BinaryOperator::And | BinaryOperator::Or,
-                right,
-            } => {
-                self.hints(left, bindings);
-                self.hints(right, bindings);
-            }
-            Expr::BinaryOp {
-                left,
-                op: BinaryOperator::Eq,
-                right,
-            } => match (column(left, bindings), column(right, bindings)) {
-                (Some(a), Some(b)) => self.join_hint(a, b),
-                (Some(c), None) => self.add_literal(c, right),
-                (None, Some(c)) => self.add_literal(c, left),
-                _ => (),
-            },
-            Expr::In {
-                expr,
-                target: InTarget::List(list),
-                negated: false,
-                global: false,
-            } => {
-                if let Some(c) = column(expr, bindings) {
-                    for item in list {
-                        self.add_literal(c.clone(), item);
-                    }
-                }
-            }
-            _ => (),
-        }
-    }
-
-    fn join_hint(&mut self, a: ColumnRef, b: ColumnRef) {
-        if a != b {
-            self.equalities.insert(if a < b { (a, b) } else { (b, a) });
-        }
-    }
-
-    fn add_literal(&mut self, column: ColumnRef, expr: &Expr) {
-        let value = match unnest(expr) {
-            Expr::Value(v) | Expr::TypedString(TypedString { value: v, .. }) => match &v.value {
-                Value::SingleQuotedString(s)
-                | Value::NationalStringLiteral(s)
-                | Value::Number(s, _) => s.clone(),
-                _ => return,
-            },
-            Expr::UnaryOp {
-                op: sign @ (UnaryOperator::Minus | UnaryOperator::Plus),
-                expr,
-            } => {
-                let Expr::Value(v) = unnest(expr) else {
-                    return;
-                };
-                let Value::Number(n, _) = &v.value else {
-                    return;
-                };
-                format!("{sign}{n}")
-            }
-            _ => return,
-        };
-        self.literals.insert((column, value));
-    }
-}
-
-fn unnest(mut expr: &Expr) -> &Expr {
-    while let Expr::Nested(inner) = expr {
-        expr = inner;
-    }
-    expr
-}
-
-fn column(expr: &Expr, bindings: &[Binding]) -> Option<ColumnRef> {
-    let parts = match unnest(expr) {
-        Expr::Identifier(id) => std::slice::from_ref(id),
-        Expr::CompoundIdentifier(parts) => parts,
-        _ => return None,
-    };
-    resolve_column(parts, bindings)
-}
-
-fn resolve_column(parts: &[Ident], bindings: &[Binding]) -> Option<ColumnRef> {
-    let (name, qualifiers) = parts.split_last()?;
-    let mut matches = bindings.iter().filter(|binding| match qualifiers {
-        [] => true,
-        [q] => binding.qualifier.as_ref() == Some(&ident(q)),
-        [s, t] => {
-            !binding.aliased
-                && binding
-                    .table
-                    .as_ref()
-                    .is_some_and(|table| table.schema == ident(s) && table.name == ident(t))
-        }
-        _ => false,
-    });
-    let table = matches.next()?.table.as_ref()?;
-    matches.next().is_none().then(|| ColumnRef {
-        table: table.clone(),
-        column: ident(name),
-    })
 }
 
 #[cfg(test)]

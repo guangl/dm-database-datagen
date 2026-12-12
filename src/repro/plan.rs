@@ -1,5 +1,5 @@
 use super::Layout;
-use crate::snapshot::{ExecutionPlan, files::records};
+use crate::{files::records, snapshot::ExecutionPlan};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::Path;

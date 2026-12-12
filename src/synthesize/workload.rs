@@ -1,6 +1,59 @@
-//! Fit frequency histograms and resolved SQL literals without changing protected keys.
-use super::{Domain, Generator, histogram};
-use crate::query::{Analysis, ColumnRef};
+use crate::{
+    model::Column,
+    query::{Analysis, ColumnRef},
+};
+
+use super::{ColumnPlan, Generator};
+
+impl ColumnPlan {
+    pub(super) fn key(&self, value: &str) -> String {
+        if self.protected {
+            self.domain.comparison_key(value)
+        } else {
+            value.to_owned()
+        }
+    }
+
+    fn insert_literal(&mut self, def: &Column, target: String) {
+        let desired = self.key(&target);
+        if self.literals.iter().any(|v| self.key(v) == desired) {
+            return;
+        }
+        if self.protected
+            && def
+                .distinct
+                .is_some_and(|n| n > 0 && n == def.histogram.len() as u64)
+            && !def.histogram.iter().any(|b| {
+                self.domain
+                    .literal(def, &b.value)
+                    .is_some_and(|v| self.key(&v) == desired)
+            })
+        {
+            return;
+        }
+        let source = self.domain.value(self.literals.len(), self.card);
+        let source_key = self.key(&source);
+        let prior = self
+            .substitutions
+            .get(&source_key)
+            .cloned()
+            .unwrap_or(source);
+        // A permutation, including targets already in the synthetic domain, preserves NDV.
+        if prior != target {
+            if self.key(&prior) != desired {
+                let other = self
+                    .substitutions
+                    .iter()
+                    .find(|(_, v)| self.key(v) == desired)
+                    .map(|(k, _)| k.clone())
+                    .unwrap_or(desired);
+                self.substitutions.insert(other, prior);
+            }
+            self.substitutions.insert(source_key, target.clone());
+        }
+        self.literals.push(target);
+    }
+}
 
 impl Generator<'_> {
     fn locate(&self, r: &ColumnRef) -> Option<(usize, usize)> {
@@ -14,157 +67,42 @@ impl Generator<'_> {
         ))
     }
 
-    pub(super) fn prepare_histograms(&mut self) {
-        for (t, p) in self.tables.iter().zip(&mut self.plans) {
-            for (c, plan) in t.columns.iter().zip(&mut p.columns) {
-                let dim = &p.dims[plan.dimension];
-                if c.histogram.is_empty()
-                    || plan.protected
-                    || dim
-                        .group
-                        .is_some_and(|(i, _)| p.groups[i].members.len() > 1)
-                {
-                    continue;
-                }
-                if dim.card > c.histogram.len() {
-                    self.warnings.push(format!(
-                        "{} 列 {} 样本直方图仅包含 {} 种值，小于目标基数 {}，已按目标基数生成",
-                        t.name,
-                        c.name,
-                        c.histogram.len(),
-                        dim.card
-                    ));
-                    continue;
-                }
-                let mut weights = Vec::new();
-                for bucket in &c.histogram {
-                    // Text endpoints can use a different collation or length semantics
-                    // on the server. Histogram labels are already values of this column.
-                    let valid = matches!(&plan.domain, Domain::Text { .. })
-                        || plan.domain.accepts(c, &bucket.value);
-                    if !valid || bucket.count == 0 {
-                        break;
-                    }
-                    weights.push((plan.domain.normalize(&bucket.value), bucket.count));
-                }
-                if weights.len() != c.histogram.len() {
-                    self.warnings.push(format!(
-                        "{} 列 {} 的直方图包含无法转换的值，已回退到列基数和边界",
-                        t.name, c.name
-                    ));
-                    continue;
-                }
-                let distinct: std::collections::HashSet<_> =
-                    weights.iter().map(|(value, _)| value).collect();
-                if distinct.len() != weights.len() {
-                    self.warnings.push(format!(
-                        "{} 列 {} 的直方图包含重复值，已回退到列基数和边界",
-                        t.name, c.name
-                    ));
-                    continue;
-                }
-                plan.histogram =
-                    histogram::apportion(weights, p.count - plan.nulls, dim.card, &plan.literals);
-            }
-        }
-    }
-
-    // Walk single-column foreign keys iteratively, checking each intermediate
-    // domain. Composite keys must retain their shared tuple ordinal.
-    fn hint_target(
-        &self,
-        mut pos: (usize, usize),
-        s: &str,
-        key_literal: bool,
-    ) -> Option<(usize, usize)> {
+    fn hint(&mut self, (mut t, mut c): (usize, usize), s: &str, key_literal: bool) {
         loop {
-            let (t, c) = pos;
-            let plan = &self.plans[t];
-            let col = &plan.columns[c];
-            let table = &self.tables[t];
-            let def = &table.columns[c];
-            let dim = &plan.dims[col.dimension];
-            if col.literals.len() >= dim.card
-                || plan.count == col.nulls
-                || !col.domain.accepts(def, s)
-            {
-                return None;
+            let p = &mut self.plans[t];
+            let col = &mut p.columns[c];
+            let tdef = &self.tables[t];
+            let def = &tdef.columns[c];
+            if col.literals.len() >= col.card || p.count == col.nulls {
+                return;
             }
-            if !col.protected {
-                return Some(pos);
-            }
-            if !key_literal {
-                return None;
-            }
-            if let Some(parent) = col.parent {
-                if dim.columns.len() != 1 {
-                    return None;
-                }
-                pos = parent;
-                continue;
-            }
-            let name = std::slice::from_ref(&def.name);
-            let single_unique = table.primary_key == name
-                || table.unique_keys.iter().any(|k| k == name)
-                || table
-                    .indexes
-                    .iter()
-                    .any(|ix| ix.unique && ix.columns == name);
-            return single_unique.then_some(pos);
-        }
-    }
-
-    fn hint(&mut self, pos: (usize, usize), s: &str, key_literal: bool) {
-        let Some((t, c)) = self.hint_target(pos, s, key_literal) else {
-            return;
-        };
-        let p = &mut self.plans[t];
-        let col = &mut p.columns[c];
-        let def = &self.tables[t].columns[c];
-        let card = p.dims[col.dimension].card;
-        let target = col.domain.normalize(s);
-        let key = |v: &str| {
+            let Some(target) = col.domain.literal(def, s) else {
+                return;
+            };
             if col.protected {
-                col.domain.comparison_key(v)
-            } else {
-                v.to_owned()
+                if !key_literal {
+                    return;
+                }
+                if let Some(fk) = &col.reference {
+                    if fk.composite {
+                        return;
+                    }
+                    (t, c) = (fk.table, fk.column);
+                    continue;
+                }
+                let name = std::slice::from_ref(&def.name);
+                let single_unique = tdef.primary_key == name
+                    || tdef.unique_keys.iter().any(|k| k == name)
+                    || tdef
+                        .indexes
+                        .iter()
+                        .any(|ix| ix.unique && ix.columns == name);
+                if !single_unique {
+                    return;
+                }
             }
-        };
-        let desired = key(&target);
-        if col.literals.iter().any(|v| key(v) == desired) {
-            return;
+            return col.insert_literal(def, target);
         }
-        if col.protected
-            && def
-                .distinct
-                .is_some_and(|n| n > 0 && n == def.histogram.len() as u64)
-            && !def.histogram.iter().any(|b| {
-                col.domain.accepts(def, &b.value) && key(&col.domain.normalize(&b.value)) == desired
-            })
-        {
-            return;
-        }
-        let source = col.domain.value(col.literals.len(), card);
-        let source_key = key(&source);
-        let prior = col
-            .substitutions
-            .get(&source_key)
-            .cloned()
-            .unwrap_or_else(|| source.clone());
-        // A permutation, including targets already in the synthetic domain, preserves NDV.
-        if prior != target {
-            if key(&prior) != desired {
-                let other = col
-                    .substitutions
-                    .iter()
-                    .find(|(_, v)| key(v) == desired)
-                    .map(|(k, _)| k.clone())
-                    .unwrap_or(desired);
-                col.substitutions.insert(other, prior);
-            }
-            col.substitutions.insert(source_key, target.clone());
-        }
-        col.literals.push(target);
     }
 
     pub(super) fn apply_workload(&mut self, analysis: &Analysis) {
@@ -197,7 +135,7 @@ impl Generator<'_> {
                         anchors.push(v);
                     }
                 } else {
-                    anchors.push(col.domain.value(0, p.dims[col.dimension].card));
+                    anchors.push(col.domain.value(0, col.card));
                 }
             }
             for v in anchors {

@@ -1,10 +1,11 @@
-//! Dialect, statement boundaries and the original SQL text kept in reports.
+//! DM token rules and single-statement validation. Keep the original SQL text,
+//! including optimizer hints, instead of printing a normalized AST.
 use anyhow::{Context, Result, bail, ensure};
 use sqlparser::{
     ast::{Query, Statement},
     dialect::Dialect,
     parser::Parser,
-    tokenizer::{Token, Tokenizer, Whitespace},
+    tokenizer::{Token, TokenWithSpan, Tokenizer, Whitespace},
 };
 
 #[derive(Debug)]
@@ -32,8 +33,21 @@ pub(super) fn parse(sql: &str) -> Result<(&str, Box<Query>)> {
     let sql = sql.trim_start_matches('\u{feff}').trim();
     ensure!(!sql.contains('\0'), "SQL 包含空字符");
     let tokens = Tokenizer::new(&DmDialect, sql).tokenize_with_location()?;
+    let text = statement_text(sql, &tokens)?;
+    let mut statements = Parser::new(&DmDialect)
+        .with_tokens_with_locations(tokens)
+        .parse_statements()
+        .context("无法解析 SQL")?
+        .into_iter();
+    match (statements.next(), statements.next()) {
+        (Some(Statement::Query(query)), None) => Ok((text, query)),
+        _ => bail!("仅支持一条只读 SELECT 或 WITH … SELECT 查询"),
+    }
+}
+
+fn statement_text<'a>(sql: &'a str, tokens: &[TokenWithSpan]) -> Result<&'a str> {
     let mut end = sql.len();
-    for token in &tokens {
+    for token in tokens {
         match &token.token {
             Token::Whitespace(Whitespace::MultiLineComment(s)) => {
                 ensure!(
@@ -65,13 +79,5 @@ pub(super) fn parse(sql: &str) -> Result<(&str, Box<Query>)> {
         }
     }
 
-    let mut statements = Parser::new(&DmDialect)
-        .with_tokens_with_locations(tokens)
-        .parse_statements()
-        .context("无法解析 SQL")?;
-    let Some(Statement::Query(query)) = statements.pop() else {
-        bail!("仅支持一条只读 SELECT 或 WITH … SELECT 查询");
-    };
-    ensure!(statements.is_empty(), "仅支持一条 SELECT 查询");
-    Ok((sql[..end].trim_end(), query))
+    Ok(sql[..end].trim_end())
 }

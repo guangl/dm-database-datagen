@@ -152,7 +152,12 @@ fn rejects_non_queries_and_unsupported_inputs_before_explain() {
 
 #[test]
 fn nested_qualified_predicates_and_join_alias_visibility() {
-    let a=analyze("SELECT * FROM (APP.T CROSS JOIN APP.U) WHERE ((APP.T.X) = 3 AND APP.T.Z=APP.T.Z) OR (APP.U.Y IN (1,2))","APP").unwrap();
+    let a = analyze(
+        "SELECT * FROM (APP.T CROSS JOIN APP.U)
+         WHERE ((APP.T.X) = 3 AND APP.T.Z=APP.T.Z) OR (APP.U.Y IN (1,2))",
+        "APP",
+    )
+    .unwrap();
     assert_eq!(a.literals.len(), 3);
     assert!(a.equalities.is_empty());
     let a = analyze(
@@ -162,6 +167,118 @@ fn nested_qualified_predicates_and_join_alias_visibility() {
     .unwrap();
     assert!(a.literals.is_empty());
     assert!(analyze("SELECT * FROM T /*!bad*/", "APP").is_err());
+}
+
+#[test]
+fn cte_visibility_applies_to_descendants_without_leaking_between_siblings() {
+    let a = analyze(
+        "WITH early AS (
+            SELECT * FROM src WHERE EXISTS (
+                SELECT * FROM early JOIN later ON early.id=later.id
+            )
+         ), later AS (
+            WITH private_cte AS (SELECT * FROM nested_src)
+            SELECT * FROM private_cte JOIN early USING (id)
+         )
+         SELECT * FROM later JOIN private_cte USING (id)
+         WHERE EXISTS (SELECT 1 FROM archive.later JOIN early USING (id))",
+        "S",
+    )
+    .unwrap();
+    assert_eq!(
+        names(&a),
+        [
+            "ARCHIVE.LATER",
+            "S.LATER",
+            "S.NESTED_SRC",
+            "S.PRIVATE_CTE",
+            "S.SRC"
+        ]
+    );
+    assert!(a.equalities.is_empty());
+}
+
+#[test]
+fn join_bindings_are_local_to_each_from_item_and_parenthesized_join() {
+    let a = analyze(
+        "SELECT * FROM a, b JOIN c USING (id), (d JOIN e USING (seq)) joined
+         WHERE a.id=c.id AND joined.seq=1 AND d.seq=2 AND b.tag='open'",
+        "S",
+    )
+    .unwrap();
+    let pairs: Vec<_> = a
+        .equalities
+        .iter()
+        .map(|(left, right)| {
+            (
+                left.table.name.as_str(),
+                right.table.name.as_str(),
+                left.column.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        [("A", "C", "ID"), ("B", "C", "ID"), ("D", "E", "SEQ")]
+    );
+    let [(column, value)] = a.literals.as_slice() else {
+        panic!("an alias for the parenthesized join should hide its children");
+    };
+    assert_eq!(column.table.name, "B");
+    assert_eq!(value, "open");
+}
+
+#[test]
+fn deduplicates_joins_and_sorts_values_while_ignoring_unresolved_expressions() {
+    let a = analyze(
+        "SELECT * FROM s.a x JOIN s.b y ON y.id=x.id
+         WHERE x.id=y.id AND x.id IN (2, 1, NULL, 2, x.id+1, -y.id, +3)
+         AND x.id=1 AND s.a.id=6 AND y.id NOT IN (7)",
+        "S",
+    )
+    .unwrap();
+    assert_eq!(a.equalities.len(), 1);
+    let values: Vec<_> = a.literals.iter().map(|(_, value)| value.as_str()).collect();
+    assert_eq!(values, ["+3", "1", "2"]);
+}
+
+#[test]
+fn rejects_unsupported_tokens_even_after_a_statement_terminator() {
+    for (sql, expected) in [
+        (
+            "SELECT * FROM t; /* one /* two */ */",
+            "不支持嵌套或可执行注释",
+        ),
+        ("SELECT * FROM t;;", "仅支持一条 SELECT 查询"),
+        ("SELECT * FROM t\0", "SQL 包含空字符"),
+        ("SELECT $$dollar$$ FROM t", "不支持该方言的字符串语法"),
+        ("VALUES (1)", "查询体只支持 SELECT 和集合运算"),
+    ] {
+        let error = analyze(sql, "S").unwrap_err();
+        assert!(error.to_string().contains(expected), "{sql}: {error}");
+    }
+}
+
+#[test]
+fn qualified_names_and_reused_aliases_resolve_per_set_operand() {
+    let a = analyze(
+        "SELECT x.id FROM app.t x JOIN archive.t ON x.id=archive.t.id
+         WHERE app.t.id=0 AND x.id=1
+         UNION ALL (SELECT x.id FROM other.t x WHERE x.id=2)",
+        "S",
+    )
+    .unwrap();
+    let [(left, right)] = a.equalities.as_slice() else {
+        panic!("the qualified join should resolve to two schemas");
+    };
+    assert_eq!(left.table.schema, "APP");
+    assert_eq!(right.table.schema, "ARCHIVE");
+    let literals: Vec<_> = a
+        .literals
+        .iter()
+        .map(|(column, value)| (column.table.schema.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(literals, [("APP", "1"), ("OTHER", "2")]);
 }
 
 #[test]

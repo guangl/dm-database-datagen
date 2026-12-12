@@ -167,6 +167,67 @@ fn sql_file_analysis_uses_the_supplied_schema_and_preserves_input() -> Result<()
 }
 
 #[test]
+fn row_export_fails_on_planning_errors_and_keeps_the_previous_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let snapshot = dir.path().join("source.json");
+    let output = dir.path().join("rows.ndjson");
+    let mut data: Value = serde_json::from_slice(&fs::read(SNAPSHOT)?)?;
+    data["tables"][0]["rows"] = Value::Null;
+    fs::write(&snapshot, serde_json::to_vec(&data)?)?;
+    fs::write(&output, "previous rows")?;
+
+    let mut cmd = datagen();
+    cmd.args(["from-sql", "--rows", "--snapshot"])
+        .arg(&snapshot)
+        .arg("-o")
+        .arg(&output);
+    let failure = cmd.output()?;
+    assert!(!failure.status.success());
+    assert!(failure.stdout.is_empty());
+    assert!(String::from_utf8(failure.stderr)?.contains("--fallback-rows"));
+    assert_eq!(fs::read_to_string(&output)?, "previous rows");
+    let success = cmd.args(["--fallback-rows", "4"]).output()?;
+    assert!(success.status.success());
+    assert!(success.stdout.is_empty());
+    let rows = fs::read_to_string(&output)?;
+    assert_eq!(rows.lines().count(), 44);
+    for line in rows.lines() {
+        let row: Value = serde_json::from_str(line)?;
+        assert!(row["values"].is_array());
+    }
+    assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn generate_flushes_the_final_batch_and_rejects_a_directory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let output = dir.path().join("out.sql");
+    fs::write(&output, "old")?;
+    let mut cmd = datagen();
+    cmd.args(["generate", "--rows", "2001"]);
+    let expected = cmd.output()?;
+    assert!(expected.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&expected.stdout).lines().count(),
+        2001
+    );
+    let written = cmd.arg("--output").arg(&output).output()?;
+    assert!(written.status.success());
+    assert!(written.stdout.is_empty());
+    assert_eq!(fs::read(&output)?, expected.stdout);
+
+    let failure = datagen()
+        .args(["generate", "-o"])
+        .arg(dir.path())
+        .output()?;
+    assert!(!failure.status.success());
+    assert!(String::from_utf8(failure.stderr)?.contains("普通文件"));
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
+}
+
+#[test]
 fn downstream_closing_a_json_stream_is_success() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("large.sql");
@@ -185,21 +246,6 @@ fn downstream_closing_a_json_stream_is_success() -> Result<()> {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(result.stderr.is_empty());
-    Ok(())
-}
-
-#[test]
-fn refuses_a_directory_as_output_and_keeps_existing_files() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let file = dir.path().join("existing.txt");
-    fs::write(&file, "keep")?;
-    let result = datagen()
-        .args(["generate", "-o"])
-        .arg(dir.path())
-        .output()?;
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("普通文件"));
-    assert_eq!(fs::read_to_string(file)?, "keep");
     Ok(())
 }
 

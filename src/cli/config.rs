@@ -1,11 +1,15 @@
-use super::output;
-use crate::repro::{Case, Layout};
-use anyhow::{Context, Result};
-use serde::Deserialize;
 use std::{
     fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
+
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use tempfile::NamedTempFile;
+
+use super::repro;
+use crate::repro::{Layout, Sources};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,28 +40,46 @@ impl Config {
     }
 }
 
-pub(super) fn run(path: &Path, output: Option<PathBuf>) -> Result<()> {
+pub(super) fn init() -> Result<()> {
+    ensure!(
+        !Path::new("datagen.toml").try_exists()?,
+        "datagen.toml 已存在"
+    );
+    // Install the config last so an interrupted init can be retried.
+    for (path, contents) in [
+        (
+            "snapshot.toml",
+            include_str!("../../examples/snapshot.toml"),
+        ),
+        ("groups.csv", include_str!("../../examples/groups.csv")),
+        ("datagen.toml", include_str!("../../examples/datagen.toml")),
+    ] {
+        let mut file = NamedTempFile::new_in(".")?;
+        file.write_all(contents.as_bytes())?;
+        if let Err(error) = file.persist_noclobber(path) {
+            if path != "datagen.toml"
+                && error.error.kind() == io::ErrorKind::AlreadyExists
+                && Path::new(path).is_file()
+            {
+                continue;
+            }
+            return Err(error).with_context(|| format!("无法新建 {path}"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn capture(path: &Path, output: Option<PathBuf>) -> Result<()> {
     let config = Config::read(path)?;
     config.layout.validate()?;
     let base = path.parent().unwrap_or(Path::new("."));
     let output =
         output.unwrap_or_else(|| base.join(config.output.unwrap_or_else(|| "case.json".into())));
-    let snapshot = base.join(config.snapshot);
-    let groups = base.join(config.groups);
-    let plan = config.incident_plan.map(|p| base.join(p));
-    let runtime = config.runtime.map(|p| base.join(p));
-    let inputs = [path, &snapshot, &groups]
-        .into_iter()
-        .chain(plan.as_deref())
-        .chain(runtime.as_deref());
-    output::write(Some(&output), inputs, |out| {
-        let case = Case::pack(
-            &config.layout,
-            &snapshot,
-            &groups,
-            plan.as_deref(),
-            runtime.as_deref(),
-        )?;
-        Ok(serde_json::to_writer_pretty(out, &case)?)
-    })
+    let sources = Sources {
+        snapshot: base.join(config.snapshot),
+        groups: base.join(config.groups),
+        incident_plan: config.incident_plan.map(|p| base.join(p)),
+        runtime: config.runtime.map(|p| base.join(p)),
+    };
+    repro::pack(sources, config.layout, path, Some(&output))
 }

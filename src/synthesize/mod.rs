@@ -1,64 +1,87 @@
+//! Build plans once, then generate any row by ordinal without buffering parent rows.
 mod domain;
 mod histogram;
-mod keys;
-mod planner;
+mod permutation;
+mod plan;
 mod workload;
 
-use crate::query::Analysis;
-use crate::snapshot::model::Table;
-use anyhow::{Context, Result, ensure};
-use domain::Domain;
+#[cfg(test)]
+mod tests;
+
 use std::collections::HashMap;
+
+use anyhow::{Context, Result, ensure};
+
+use crate::{model::Table, query::Analysis};
+use domain::Domain;
+use permutation::Permutation;
+
+/// Ordinals of all columns in a composite key must advance together.
+#[derive(Clone, Copy)]
+enum Rank {
+    Independent,
+    SingleIndex,
+    First {
+        target: usize,
+    },
+    Following {
+        target: usize,
+        fastest: usize,
+        divisor: usize,
+    },
+}
+
+impl Rank {
+    fn at(self, ordinal: usize, card: usize) -> usize {
+        match self {
+            Self::Independent | Self::SingleIndex => ordinal % card,
+            Self::First { target } => ordinal % target % card,
+            Self::Following {
+                target,
+                fastest,
+                divisor,
+            } => {
+                let key = ordinal % target;
+                // Rotate each slower mixed-radix digit by the first digit, preserving
+                // unique tuples while exposing marginal values in a short prefix.
+                ((key / divisor) as u128 + (key % fastest) as u128).rem_euclid(card as u128)
+                    as usize
+            }
+        }
+    }
+}
+
+struct Reference {
+    table: usize,
+    column: usize,
+    composite: bool,
+}
 
 struct ColumnPlan {
     domain: Domain,
     nulls: usize,
-    dimension: usize,
-    permutation: (usize, usize),
-    // Composite keys, references and their nullable prefixes share one table ordinal.
+    permutation: Permutation,
+    card: usize,
+    rank: Rank,
+    reference: Option<Reference>,
+    // Keys and references share a non-null prefix in table ordinal space.
     protected: bool,
-    // Direct (parent table, parent column) lookup for this foreign-key component.
-    parent: Option<(usize, usize)>,
     literals: Vec<String>,
     substitutions: HashMap<String, String>,
     histogram: Vec<(usize, String)>,
 }
 
-struct Dimension {
-    columns: Vec<usize>,
-    card: usize,
-    capacity: usize,
-    group: Option<(usize, usize)>,
-}
-
-struct Group {
-    members: Vec<usize>,
-    target: usize,
-}
-
-#[derive(Default)]
 struct TablePlan {
     count: usize,
-    stride: usize,
-    offset: usize,
+    permutation: Permutation,
     columns: Vec<ColumnPlan>,
-    dims: Vec<Dimension>,
-    groups: Vec<Group>,
 }
 
-/// Random-access generation lets a child reproduce a parent key without buffering parent rows.
 pub struct Generator<'a> {
     tables: &'a [Table],
     plans: Vec<TablePlan>,
     order: Vec<usize>,
     warnings: Vec<String>,
-}
-
-#[cfg(test)]
-mod tests;
-
-fn ceil_cap(n: u64) -> usize {
-    n.min(usize::MAX as u64) as usize
 }
 
 impl<'a> Generator<'a> {
@@ -70,75 +93,61 @@ impl<'a> Generator<'a> {
         seed: u64,
         analysis: &Analysis,
     ) -> Result<Self> {
-        let mut warnings = Vec::new();
-        let (plans, order) =
-            planner::build(tables, scale, max_rows, fallback_rows, seed, &mut warnings)?;
-        let mut generator = Self {
-            tables,
-            plans,
-            order,
-            warnings,
-        };
+        let mut generator = plan::build(tables, scale, max_rows, fallback_rows, seed)?;
         generator.apply_workload(analysis);
         generator.prepare_histograms();
         Ok(generator)
     }
 
-    fn value(&self, mut t: usize, mut ordinal: usize, mut c: usize) -> Option<String> {
-        // Follow the already checked acyclic reference chain without recursive calls.
+    pub fn order(&self) -> &[usize] {
+        &self.order
+    }
+
+    pub fn row_count(&self, table: usize) -> usize {
+        self.plans[table].count
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    pub fn row(&self, table: usize, row: usize) -> Result<Vec<Option<String>>> {
+        let plan = self.plans.get(table).context("表编号越界")?;
+        ensure!(row < plan.count, "行编号越界");
+        let ordinal = plan.permutation.apply(row, plan.count);
+        Ok((0..plan.columns.len())
+            .map(|column| self.value(table, ordinal, column))
+            .collect())
+    }
+
+    fn value(&self, mut table: usize, mut ordinal: usize, mut column: usize) -> Option<String> {
+        // Dependencies are acyclic. Follow them without consuming a stack frame per table.
         loop {
-            let p = &self.plans[t];
-            let col = &p.columns[c];
-            let dim = &p.dims[col.dimension];
-            ordinal = if dim.group.is_none() && !col.protected {
-                let (stride, offset) = col.permutation;
-                ((ordinal as u128 * stride as u128 + offset as u128) % p.count as u128) as usize
-            } else {
-                ordinal
-            };
-            if ordinal >= p.count - col.nulls {
+            let plan = &self.plans[table];
+            let col = &plan.columns[column];
+            if matches!(col.rank, Rank::Independent) && !col.protected {
+                ordinal = col.permutation.apply(ordinal, plan.count);
+            }
+            if ordinal >= plan.count - col.nulls {
                 return None;
             }
             if !col.histogram.is_empty() {
                 let i = col.histogram.partition_point(|(end, _)| *end <= ordinal);
                 return Some(col.histogram[i].1.clone());
             }
-            let rank = p.rank(col.dimension, ordinal);
-            if let Some(parent) = col.parent {
-                (t, c) = parent;
+            let rank = col.rank.at(ordinal, col.card);
+            if let Some(parent) = &col.reference {
+                table = parent.table;
+                column = parent.column;
                 ordinal = rank;
                 continue;
             }
-            let value = col.domain.value(rank, dim.card);
+            let value = col.domain.value(rank, col.card);
             if col.substitutions.is_empty() {
                 return Some(value);
             }
-            let key = if col.protected {
-                col.domain.comparison_key(&value)
-            } else {
-                value.clone()
-            };
+            let key = col.key(&value);
             return Some(col.substitutions.get(&key).cloned().unwrap_or(value));
         }
-    }
-
-    pub fn order(&self) -> &[usize] {
-        &self.order
-    }
-    pub fn row_count(&self, table: usize) -> usize {
-        self.plans[table].count
-    }
-    pub fn warnings(&self) -> &[String] {
-        &self.warnings
-    }
-
-    pub fn row(&self, table: usize, row: usize) -> Result<Vec<Option<String>>> {
-        let p = self.plans.get(table).context("表编号越界")?;
-        ensure!(row < p.count, "行编号越界");
-        let ordinal =
-            ((row as u128 * p.stride as u128 + p.offset as u128) % p.count as u128) as usize;
-        Ok((0..p.columns.len())
-            .map(|c| self.value(table, ordinal, c))
-            .collect())
     }
 }
