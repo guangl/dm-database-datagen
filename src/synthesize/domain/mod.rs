@@ -8,7 +8,7 @@ mod text;
 #[cfg(test)]
 mod tests;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use crate::model::Column;
 use float::Float;
@@ -55,29 +55,125 @@ fn bounds<T: Ord + Copy>(
     Ok((low, high))
 }
 
+fn parameter<T: std::str::FromStr + PartialEq>(
+    field: &str,
+    explicit: Option<T>,
+    inline: Option<&str>,
+    default: T,
+) -> Result<T> {
+    let Some(raw) = inline else {
+        return Ok(explicit.unwrap_or(default));
+    };
+    let value = raw
+        .trim()
+        .parse::<T>()
+        .ok()
+        .with_context(|| format!("无效的 {field} 类型参数"))?;
+    ensure!(
+        explicit.is_none_or(|v| v == value),
+        "类型声明与 {field} 冲突"
+    );
+    Ok(value)
+}
+
 impl Domain {
     pub(super) fn new(col: &Column, n: usize) -> Result<(Self, bool)> {
         let kind = col.data_type.trim().to_ascii_uppercase();
-        let kind = kind.split('(').next().unwrap_or(&kind).trim();
+        let (kind, args) = match kind.split_once('(') {
+            Some((name, tail)) => {
+                let (args, suffix) = tail.split_once(')').context("类型声明缺少右括号")?;
+                let name = name.trim();
+                ensure!(
+                    suffix.trim().is_empty()
+                        || (matches!(name, "TIME" | "TIMESTAMP")
+                            && suffix.trim() == "WITHOUT TIME ZONE"),
+                    "不支持的类型后缀"
+                );
+                (name, Some(args))
+            }
+            None => (kind.as_str(), None),
+        };
+
         let n = n.max(1) as i128;
         match kind {
             "CHAR" | "CHARACTER" | "VARCHAR" | "VARCHAR2" | "NVARCHAR" | "NVARCHAR2" | "NCHAR"
             | "CHARACTER VARYING" | "TEXT" | "CLOB" | "LONGVARCHAR" | "LONG" | "NCLOB" => {
-                Text::build(col)
+                // The fallback for short strings is not a storage limit for large objects.
+                let default_length = match kind {
+                    "TEXT" | "CLOB" | "LONGVARCHAR" | "LONG" | "NCLOB" => u64::MAX,
+                    _ => 256,
+                };
+                let length = parameter("length", col.length, args, default_length)?
+                    .min(usize::MAX as u64) as usize;
+                Text::build(col, length)
             }
-            "DATE" => Temporal::build(col, TimeKind::Date, n),
+            "DATE" => {
+                ensure!(args.is_none(), "DATE 不支持类型参数");
+                Temporal::build(col, TimeKind::Date, n, None)
+            }
             "DATETIME" | "TIMESTAMP" | "TIMESTAMP WITHOUT TIME ZONE" => {
-                Temporal::build(col, TimeKind::Timestamp, n)
+                Temporal::build(col, TimeKind::Timestamp, n, args)
             }
-            "TIME" | "TIME WITHOUT TIME ZONE" => Temporal::build(col, TimeKind::Time, n),
-            "DOUBLE" | "DOUBLE PRECISION" | "FLOAT" | "BINARY_DOUBLE" => {
-                Float::build(col, false, n)
+            "TIME" | "TIME WITHOUT TIME ZONE" => Temporal::build(col, TimeKind::Time, n, args),
+            "DOUBLE" | "DOUBLE PRECISION" | "FLOAT" | "BINARY_DOUBLE" | "REAL" | "BINARY_FLOAT" => {
+                ensure!(args.is_none(), "{kind} 暂不支持类型参数");
+                Float::build(col, matches!(kind, "REAL" | "BINARY_FLOAT"), n)
             }
-            "REAL" | "BINARY_FLOAT" => Float::build(col, true, n),
-            _ => Number::build(col, kind, n),
+            _ => Number::build(col, kind, n, args),
         }
     }
 
+    pub(super) fn covers_storage_of(&self, parent: &Self) -> bool {
+        match (self, parent) {
+            (Self::Text(a), Self::Text(b)) => a.length >= b.length,
+            (Self::Number(a), Self::Number(b)) => {
+                a.scale == b.scale
+                    && a.storage.contains(b.storage.start())
+                    && a.storage.contains(b.storage.end())
+            }
+            (Self::Temporal(a), Self::Temporal(b)) => a.kind == b.kind && a.unit <= b.unit,
+            (Self::Float(a), Self::Float(b)) => !a.single || b.single,
+            _ => false,
+        }
+    }
+
+    pub(super) fn check_reference(&self, parent: &Self, value: &str) -> Result<()> {
+        match self {
+            Self::Text(d) => ensure!(
+                value.len() <= d.length,
+                "最多容纳 {} 字节，父键值需要 {} 字节",
+                d.length,
+                value.len()
+            ),
+            Self::Number(d) => ensure!(
+                number::decimal(value, d.scale).is_some_and(|x| d.storage.contains(&x)),
+                "父键值超出数值范围或小数位数不匹配"
+            ),
+            Self::Temporal(d) => ensure!(
+                temporal::temporal_tick(d.kind, value).is_some_and(|x| x % d.unit == 0),
+                "父键值与日期时间类型或精度不匹配"
+            ),
+            Self::Float(d) => {
+                let fits = value
+                    .parse::<f64>()
+                    .is_ok_and(|x| x.is_finite() && (!d.single || f64::from(x as f32) == x));
+                ensure!(fits, "父键值超出浮点范围或精度");
+                if let Self::Number(n) = parent {
+                    let bits = if d.single {
+                        f32::MANTISSA_DIGITS
+                    } else {
+                        f64::MANTISSA_DIGITS
+                    };
+                    ensure!(
+                        number::decimal(value, n.scale)
+                            .is_some_and(|x| number::fits_binary(x, n.scale, bits)),
+                        "父键值无法用浮点类型精确表示"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
     pub(super) fn capacity(&self) -> usize {
         let size = match self {
             Self::Number(d) => d.capacity(),
@@ -109,8 +205,8 @@ impl Domain {
     pub(super) fn bucket(&self, col: &Column, value: &str) -> Option<String> {
         // Text histogram labels came from the server and may use different
         // collation or length semantics from the local workload comparison.
-        if matches!(self, Self::Text(_)) {
-            Some(value.to_owned())
+        if let Self::Text(d) = self {
+            (value.len() <= d.length).then(|| value.to_owned())
         } else {
             self.literal(col, value)
         }

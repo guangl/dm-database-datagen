@@ -1,6 +1,26 @@
 use super::{Generator, Rank};
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap, hash_map::Entry};
+
+/// Keep the first position for ties after normalization (e.g. 1, 1.0 and 1E0).
+/// Each input bucket has a positive frequency. Zero marks a merged bucket.
+pub(super) fn merge_equal(weights: &mut Vec<(String, u64)>) -> Option<()> {
+    let mut first = HashMap::new();
+    for (value, count) in weights.iter_mut() {
+        match first.entry(value.as_str()) {
+            Entry::Vacant(slot) => {
+                slot.insert(count);
+            }
+            Entry::Occupied(slot) => {
+                let total = slot.into_mut();
+                **total = total.checked_add(*count)?;
+                *count = 0;
+            }
+        }
+    }
+    weights.retain(|(_, count)| *count != 0);
+    Some(())
+}
 
 /// The DM frequency histogram counts sampled non-null values. Round their quotas
 /// jointly so the target has the requested row count and keeps each selected NDV.
@@ -91,11 +111,16 @@ impl Generator<'_> {
                     ));
                     continue;
                 }
-                let distinct: std::collections::HashSet<_> =
-                    weights.iter().map(|(value, _)| value).collect();
-                if distinct.len() != weights.len() {
+                if merge_equal(&mut weights).is_none() {
                     self.warnings.push(format!(
-                        "{} 列 {} 的直方图包含重复值，已回退到列基数和边界",
+                        "{} 列 {} 的直方图重复值计数溢出，已回退到列基数和边界",
+                        t.name, c.name
+                    ));
+                    continue;
+                }
+                if weights.len() < plan.card {
+                    self.warnings.push(format!(
+                        "{} 列 {} 的直方图包含重复值，合并后小于目标基数，已回退到列基数和边界",
                         t.name, c.name
                     ));
                     continue;

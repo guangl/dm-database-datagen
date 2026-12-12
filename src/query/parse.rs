@@ -9,7 +9,7 @@ use sqlparser::{
 };
 
 #[derive(Debug)]
-struct DmDialect;
+pub(super) struct DmDialect;
 
 impl Dialect for DmDialect {
     fn is_identifier_start(&self, ch: char) -> bool {

@@ -21,3 +21,9 @@ fn rejects_truncated_utf16_unpaired_surrogates_and_invalid_utf8() {
         assert!(decode_sql(bytes.to_vec()).is_err());
     }
 }
+
+#[test]
+fn utf8_is_preserved_for_the_sql_parser() {
+    let sql = "\u{feff}SELECT '中文' FROM t";
+    assert_eq!(decode_sql(sql.as_bytes().to_vec()).unwrap(), sql);
+}

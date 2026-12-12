@@ -4,7 +4,7 @@ use super::{Domain, interpolate};
 use crate::model::Column;
 
 pub struct Text {
-    length: usize,
+    pub(super) length: usize,
     range: Option<TextRange>,
 }
 
@@ -67,15 +67,16 @@ fn encode(mut n: u128, alphabet: &[u8], width: usize) -> String {
 }
 
 impl Text {
-    pub(super) fn build(col: &Column) -> Result<(Domain, bool)> {
+    pub(super) fn build(col: &Column, length: usize) -> Result<(Domain, bool)> {
         let low = col.low.as_deref();
         let high = col.high.as_deref();
-        let length = col.length.unwrap_or(256).min(usize::MAX as u64) as usize;
         ensure!(length > 0, "字符宽度为零");
         // With NDV=2 the two observed endpoints are the complete domain, for
         // any character set or collation. They came from this very column.
         let range = low.zip(high).and_then(|(l, h)| {
-            if l == h {
+            if l.len() > length || h.len() > length {
+                None
+            } else if l == h {
                 Some(TextRange::Constant(l.into()))
             } else if col.distinct == Some(2) {
                 Some(TextRange::Pair(l.into(), h.into()))

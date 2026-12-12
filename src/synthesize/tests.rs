@@ -628,3 +628,645 @@ fn scaling_large_sources_keeps_the_null_fraction_before_platform_clamping() {
         5
     );
 }
+
+#[test]
+fn inline_text_width_limits_keys_endpoints_and_histogram_values() {
+    let mut c = number("ID", 40);
+    c.data_type = "varchar ( 1 )".into();
+    let mut t = table("T", 40, vec![c]);
+    t.primary_key = vec!["ID".into()];
+    let mut tables = [t];
+    assert!(Generator::new(&tables, 1.0, 40, None, 1, &analysis()).is_err());
+    let g = Generator::new(&tables, 1.0, 36, None, 1, &analysis()).unwrap();
+    let rows = generated(&g, 0);
+    assert!(rows.iter().all(|row| row[0].as_ref().unwrap().len() == 1));
+    assert_eq!(rows.into_iter().collect::<HashSet<_>>().len(), 36);
+
+    tables[0].primary_key.clear();
+    let c = &mut tables[0].columns[0];
+    c.distinct = Some(1);
+    c.low = Some("AB".into());
+    c.high = c.low.clone();
+    c.histogram.push(crate::model::Bucket {
+        value: "AB".into(),
+        count: 40,
+    });
+    let g = Generator::new(&tables, 1.0, 40, None, 1, &analysis()).unwrap();
+    assert!(
+        generated(&g, 0)
+            .iter()
+            .all(|row| row[0].as_ref().unwrap().len() == 1)
+    );
+    assert!(g.warnings().iter().any(|w| w.contains("直方图")));
+}
+
+#[test]
+fn inline_parameters_must_agree_with_metadata() {
+    for (kind, length, precision, scale) in [
+        ("VARCHAR(1)", Some(2), None, None),
+        ("DECIMAL(9,2)", None, Some(7), None),
+        ("NUMBER(9,2)", None, None, Some(3)),
+        ("TIMESTAMP(3)", None, None, Some(6)),
+        ("VARCHAR(0)", None, None, None),
+        ("VARCHAR(1", None, None, None),
+        ("DECIMAL(8,2,1)", None, None, None),
+        ("NUMERIC()", None, None, None),
+    ] {
+        let c = Column {
+            data_type: kind.into(),
+            length,
+            precision,
+            scale,
+            ..Default::default()
+        };
+        assert!(Domain::new(&c, 1).is_err(), "{kind}");
+    }
+    let c = Column {
+        data_type: "TIMESTAMP(3) WITHOUT TIME ZONE".into(),
+        scale: Some(3),
+        ..Default::default()
+    };
+    let (d, _) = Domain::new(&c, 2).unwrap();
+    assert_eq!(d.value(1, 2), "2000-01-01 00:00:00.001");
+}
+
+#[test]
+fn numeric_buckets_respect_storage_and_observed_bounds_beyond_fallback() {
+    let mut c = number("PRICE", 2);
+    c.data_type = "decimal( 4, 2 )".into();
+    c.precision = Some(4);
+    c.low = Some("-5".into());
+    let (d, _) = Domain::new(&c, 2).unwrap();
+    for invalid in ["-5.01", "100", "0.001"] {
+        assert!(d.literal(&c, invalid).is_none());
+    }
+    for value in ["-5", "99.99"] {
+        c.histogram.push(crate::model::Bucket {
+            value: value.into(),
+            count: 1,
+        });
+    }
+    let tables = [table("T", 2, vec![c])];
+    let g = Generator::new(&tables, 1.0, 2, None, 1, &analysis()).unwrap();
+    let mut rows = generated(&g, 0);
+    rows.sort();
+    assert_eq!(
+        rows,
+        vec![vec![Some("-5.00".into())], vec![Some("99.99".into())]]
+    );
+}
+
+#[test]
+fn text_foreign_keys_check_only_referenced_values_after_substitution() {
+    let mut p = table("P", 2, vec![number("ID", 2)]);
+    p.columns[0].data_type = "VARCHAR(4)".into();
+    p.primary_key = vec!["ID".into()];
+    let mut c = table("C", 3, vec![number("PID", 1)]);
+    c.columns[0].data_type = "VARCHAR(1)".into();
+    c.foreign_keys.push(ForeignKey {
+        columns: vec!["PID".into()],
+        parent: p.name.clone(),
+        parent_columns: p.primary_key.clone(),
+    });
+    let mut tables = [c, p];
+    let mut a = analysis();
+    let id = ColumnRef {
+        table: name("P"),
+        column: "ID".into(),
+    };
+    a.literals = vec![(id.clone(), "A".into()), (id, "中".into())];
+    let g = Generator::new(&tables, 1.0, 10, None, 1, &a).unwrap();
+    assert_eq!(generated(&g, 0), vec![vec![Some("A".into())]; 3]);
+    tables[0].columns[0].distinct = Some(2);
+    let err = Generator::new(&tables, 1.0, 10, None, 1, &a).err().unwrap();
+    assert!(err.to_string().contains("外键列 PID") && err.to_string().contains("需要 3 字节"));
+    tables[0].columns[0].nullable = true;
+    tables[0].columns[0].nulls = Some(2);
+    assert!(Generator::new(&tables, 1.0, 10, None, 1, &a).is_ok());
+}
+
+#[test]
+fn large_text_preserves_long_buckets_unless_width_is_explicit() {
+    let value = "长".repeat(100);
+    for kind in ["CLOB", "NCLOB", "TEXT", "LONG", "LONGVARCHAR"] {
+        let mut col = number("BODY", 1);
+        col.data_type = kind.into();
+        col.histogram.push(crate::model::Bucket {
+            value: value.clone(),
+            count: 1,
+        });
+        let mut tables = [table("T", 1, vec![col])];
+        let g = Generator::new(&tables, 1.0, 1, None, 1, &analysis()).unwrap();
+        assert_eq!(g.row(0, 0).unwrap(), vec![Some(value.clone())]);
+        assert!(g.warnings().is_empty());
+        tables[0].columns[0].length = Some(256);
+        let g = Generator::new(&tables, 1.0, 1, None, 1, &analysis()).unwrap();
+        assert!(g.warnings().iter().any(|w| w.contains("直方图")));
+        assert_ne!(g.row(0, 0).unwrap(), vec![Some(value.clone())]);
+    }
+}
+
+#[test]
+fn temporal_scale_has_the_same_limits_in_both_forms() {
+    for kind in ["TIME", "TIMESTAMP", "DATETIME"] {
+        for scale in [-1, 0, 3, 6, 7] {
+            let inline = Column {
+                data_type: format!("{kind}({scale})"),
+                ..Default::default()
+            };
+            let separate = Column {
+                data_type: kind.into(),
+                scale: Some(scale),
+                ..Default::default()
+            };
+            for col in [inline, separate] {
+                assert_eq!(
+                    Domain::new(&col, 2).is_ok(),
+                    (0..=6).contains(&scale),
+                    "{kind} {scale}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn foreign_keys_check_representability_not_sample_bounds() {
+    for (source, target, value, fits) in [
+        ("BIGINT", "INT", "2147483648", false),
+        ("BIGINT", "INT", "-2147483648", true),
+        ("DECIMAL(6,3)", "DECIMAL(6,2)", "2.345", false),
+        ("DECIMAL(6,3)", "DECIMAL(6,2)", "2.340", true),
+        ("BIGINT", "DOUBLE", "9007199254740993", false),
+        ("BIGINT", "DOUBLE", "9007199254740994", true),
+        ("DECIMAL(5,2)", "REAL", "0.25", true),
+        ("DECIMAL(5,2)", "DOUBLE", "0.10", false),
+        ("DECIMAL(5,-2)", "DOUBLE", "1200", true),
+        ("INT", "REAL", "0", true),
+        ("DOUBLE", "REAL", "1e40", false),
+        ("DOUBLE", "REAL", "16777217", false),
+        ("DOUBLE", "REAL", "1.25", true),
+        (
+            "TIMESTAMP(6)",
+            "TIMESTAMP(3)",
+            "2026-01-01 00:00:00.000123",
+            false,
+        ),
+        ("TIME(6)", "TIME(3)", "12:00:00.123", true),
+    ] {
+        let mut id = number("ID", 1);
+        id.data_type = source.into();
+        id.low = Some(value.into());
+        id.high = id.low.clone();
+        let mut p = table("P", 1, vec![id]);
+        p.primary_key = vec!["ID".into()];
+        let mut fk = number("PID", 1);
+        fk.data_type = target.into();
+        if target == "INT" {
+            fk.low = Some("0".into());
+        }
+        let mut c = table("C", 2, vec![fk]);
+        c.foreign_keys.push(ForeignKey {
+            columns: vec!["PID".into()],
+            parent: p.name.clone(),
+            parent_columns: p.primary_key.clone(),
+        });
+        let tables = [c, p];
+        let result = Generator::new(&tables, 1.0, 10, None, 1, &analysis());
+        assert_eq!(result.is_ok(), fits, "{source} -> {target}, {value}");
+        if let Ok(g) = result {
+            assert_eq!(g.row(0, 0).unwrap(), g.row(1, 0).unwrap());
+        } else {
+            assert!(result.err().unwrap().to_string().contains("外键列 PID"));
+        }
+    }
+}
+
+#[test]
+fn composite_reference_rejects_repeated_columns_on_either_side() {
+    let mut p = table("P", 4, vec![number("A", 2), number("B", 2)]);
+    p.primary_key = vec!["A".into(), "B".into()];
+    let mut c = table("C", 4, vec![number("K", 2), number("L", 2)]);
+    c.foreign_keys.push(ForeignKey {
+        columns: vec!["K".into(), "L".into()],
+        parent: p.name.clone(),
+        parent_columns: p.primary_key.clone(),
+    });
+    for child in [true, false] {
+        let mut tables = [p.clone(), c.clone()];
+        let key = &mut tables[1].foreign_keys[0];
+        let cols = if child {
+            &mut key.columns
+        } else {
+            &mut key.parent_columns
+        };
+        cols[1] = cols[0].clone();
+        let error = Generator::new(&tables, 1.0, 10, None, 1, &analysis())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("重复"));
+    }
+}
+
+#[test]
+fn normalized_histogram_combines_equivalent_values_before_selecting_buckets() {
+    let mut col = number("X", 2);
+    col.data_type = "DECIMAL(6,2)".into();
+    col.histogram = [("1", 5), ("1.00", 4), ("2", 1)]
+        .into_iter()
+        .map(|(value, count)| crate::model::Bucket {
+            value: value.into(),
+            count,
+        })
+        .collect();
+    let mut tables = [table("T", 10, vec![col])];
+    let g = Generator::new(&tables, 1.0, 10, None, 1, &analysis()).unwrap();
+    let rows = generated(&g, 0);
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r[0].as_deref() == Some("1.00"))
+            .count(),
+        9
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r[0].as_deref() == Some("2.00"))
+            .count(),
+        1
+    );
+    tables[0].columns[0].histogram.pop();
+    let g = Generator::new(&tables, 1.0, 10, None, 1, &analysis()).unwrap();
+    assert!(g.warnings().iter().any(|w| w.contains("小于目标基数")));
+    assert_eq!(
+        generated(&g, 0).into_iter().collect::<HashSet<_>>().len(),
+        2
+    );
+    tables[0].columns[0].histogram[0].count = u64::MAX;
+    let g = Generator::new(&tables, 1.0, 10, None, 1, &analysis()).unwrap();
+    assert!(g.warnings().iter().any(|w| w.contains("溢出")));
+}
+
+#[test]
+fn invalid_time_buckets_fall_back_without_panicking_or_truncating() {
+    for (kind, value) in [
+        ("TIME", "23:59:60"),
+        ("TIME", "00:00:00.000000001"),
+        ("TIMESTAMP", "2026-01-01 00:00:00.1234567"),
+        ("TIMESTAMP", "2025-12-31 23:59:60"),
+        ("TIMESTAMP", "2025-02-29"),
+        ("DATE", "0000-01-01"),
+    ] {
+        let mut col = number("X", 1);
+        col.data_type = kind.into();
+        col.histogram.push(crate::model::Bucket {
+            value: value.into(),
+            count: 1,
+        });
+        let tables = [table("T", 1, vec![col])];
+        let g = Generator::new(&tables, 1.0, 10, None, 1, &analysis()).unwrap();
+        assert!(
+            g.warnings().iter().any(|w| w.contains("无法转换")),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn full_width_numeric_text_range_saturates_capacity() {
+    let mut col = number("ID", 3);
+    col.data_type = "VARCHAR(39)".into();
+    col.low = Some("0".repeat(39));
+    col.high = Some(u128::MAX.to_string());
+    let (domain, _) = Domain::new(&col, 3).unwrap();
+    assert_eq!(domain.capacity(), usize::MAX);
+    assert_eq!(domain.value(2, 3), u128::MAX.to_string());
+}
+
+fn reference(table: &str, column: &str) -> ColumnRef {
+    ColumnRef {
+        table: name(table),
+        column: column.into(),
+    }
+}
+
+#[test]
+fn invalid_type_parameters_and_float_ranges_are_diagnosed() {
+    for (kind, low, high, reason) in [
+        ("TIMESTAMP(3) WITH TIME ZONE", None, None, "类型后缀"),
+        ("INT(3)", None, None, "类型参数"),
+        ("FLOAT(3)", None, None, "类型参数"),
+        ("DECIMAL(39,0)", None, None, "精度"),
+        ("NUMERIC(20,-39)", None, None, "小数位"),
+        ("REAL", Some("0"), Some("1e40"), "浮点上下界"),
+        ("DOUBLE", Some("10"), Some("1"), "浮点上下界"),
+    ] {
+        let c = Column {
+            data_type: kind.into(),
+            low: low.map(str::to_owned),
+            high: high.map(str::to_owned),
+            ..Default::default()
+        };
+        let err = Domain::new(&c, 2).err().unwrap();
+        assert!(err.to_string().contains(reason), "{kind}: {err}");
+    }
+    let c = number("X", 1);
+    let (d, _) = Domain::new(&c, 1).unwrap();
+    assert!(d.literal(&c, "0.000e-500").is_some());
+    assert!(d.literal(&c, "1.000e-500").is_none());
+}
+
+#[test]
+fn histogram_can_exhaust_a_donor_without_removing_a_category() {
+    let weights = vec![("common".into(), 99), ("rare".into(), 1)];
+    assert_eq!(
+        histogram::apportion(weights, 2, 2, &[]),
+        vec![(1, "common".into()), (2, "rare".into())]
+    );
+}
+
+#[test]
+fn foreign_key_planning_reports_missing_or_shared_columns() {
+    let mut p = table("P", 3, vec![number("ID", 3)]);
+    p.primary_key = vec!["ID".into()];
+    let mut c = table("C", 6, vec![number("K", 3), number("Y", 3)]);
+    let fk = ForeignKey {
+        columns: vec!["K".into()],
+        parent: p.name.clone(),
+        parent_columns: p.primary_key.clone(),
+    };
+    let mut missing = fk.clone();
+    missing.parent = name("UNKNOWN");
+    let mut bad_column = fk.clone();
+    bad_column.parent_columns = vec!["UNKNOWN".into()];
+    let mut mismatch = fk.clone();
+    mismatch.columns.push("Y".into());
+    for (keys, reason) in [
+        (vec![missing], "未采集"),
+        (vec![bad_column], "缺少列 UNKNOWN"),
+        (vec![mismatch], "列对不完整"),
+        (vec![fk.clone(), fk], "共享列"),
+    ] {
+        c.foreign_keys = keys;
+        let err = Generator::new(&[c.clone(), p.clone()], 1.0, 10, None, 1, &analysis())
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains(reason), "{err}");
+    }
+}
+
+fn linked_tables() -> [Table; 2] {
+    let mut p = table("P", 4, vec![number("A", 2), number("B", 2)]);
+    p.primary_key = vec!["A".into(), "B".into()];
+    let mut c = table("C", 4, vec![number("X", 2), number("Y", 2), number("Z", 1)]);
+    c.foreign_keys.push(ForeignKey {
+        columns: vec!["X".into(), "Y".into()],
+        parent: p.name.clone(),
+        parent_columns: p.primary_key.clone(),
+    });
+    [p, c]
+}
+
+#[test]
+fn partial_foreign_key_is_not_a_superset_of_the_primary_key() {
+    let mut ts = linked_tables();
+    ts[1].primary_key = vec!["X".into(), "Y".into()];
+    ts[1].unique_keys = vec![vec!["X".into(), "Z".into()]];
+    let result = Generator::new(&ts, 1.0, 10, None, 1, &analysis());
+    assert!(
+        result
+            .err()
+            .is_some_and(|e| e.to_string().contains("部分重叠"))
+    );
+}
+
+#[test]
+fn composite_foreign_key_uses_index_cardinality_and_ignores_partial_hints() {
+    let mut ts = linked_tables();
+    ts[1].indexes.push(Index {
+        columns: vec!["X".into(), "Y".into()],
+        distinct: Some(2),
+        ..Default::default()
+    });
+    let mut a = analysis();
+    a.literals = vec![
+        (reference("C", "X"), "88".into()),
+        (reference("P", "B"), "99".into()),
+    ];
+    let g = Generator::new(&ts, 1.0, 10, None, 2, &a).unwrap();
+    let parents: HashSet<_> = generated(&g, 0).into_iter().collect();
+    let children: HashSet<_> = generated(&g, 1)
+        .into_iter()
+        .map(|r| r[..2].to_vec())
+        .collect();
+    assert_eq!(children.len(), 2);
+    assert!(children.is_subset(&parents));
+    assert!(
+        parents
+            .iter()
+            .flatten()
+            .all(|x| matches!(x.as_deref(), Some("1" | "4")))
+    );
+}
+
+#[test]
+fn incomplete_and_overlapping_indexes_preserve_keys_and_warn_on_low_capacity() {
+    let mut t = table("T", 8, vec![number("ID", 8), number("B", 2)]);
+    t.primary_key = vec!["ID".into()];
+    t.columns[1].data_type = "BIT".into();
+    for columns in [vec![], vec!["ID".into()], vec!["B".into()]] {
+        t.indexes.push(Index {
+            columns,
+            distinct: Some(8),
+            ..Default::default()
+        });
+    }
+    let ts = [t];
+    let g = Generator::new(&ts, 1.0, 10, None, 2, &analysis()).unwrap();
+    let rows = generated(&g, 0);
+    assert_eq!(rows.iter().map(|r| &r[0]).collect::<HashSet<_>>().len(), 8);
+    assert_eq!(rows.iter().map(|r| &r[1]).collect::<HashSet<_>>().len(), 2);
+    assert_eq!(g.warnings().len(), 1);
+    assert!(g.warnings()[0].contains("仅能生成 2 种"));
+}
+
+#[test]
+fn unique_hints_use_complete_histograms_and_preserve_swapped_keys() {
+    let mut t = table("T", 4, vec![number("K", 4), number("U", 4)]);
+    t.unique_keys = vec![vec!["K".into()]];
+    t.indexes.push(Index {
+        unique: true,
+        columns: vec!["U".into()],
+        ..Default::default()
+    });
+    t.columns[0].histogram = ["1", "2", "3", "7"]
+        .into_iter()
+        .map(|v| crate::model::Bucket {
+            value: v.into(),
+            count: 1,
+        })
+        .collect();
+    let ts = [t];
+    let mut a = analysis();
+    for value in ["9", "7", "7.00", "1"] {
+        a.literals.push((reference("T", "K"), value.into()));
+    }
+    a.literals.push((reference("T", "U"), "88".into()));
+    let g = Generator::new(&ts, 1.0, 10, None, 1, &a).unwrap();
+    let rows = generated(&g, 0);
+    let keys: HashSet<_> = rows.iter().map(|r| r[0].as_deref().unwrap()).collect();
+    assert_eq!(keys, HashSet::from(["1", "3", "4", "7"]));
+    assert_eq!(rows.iter().map(|r| &r[1]).collect::<HashSet<_>>().len(), 4);
+    assert!(rows.iter().any(|r| r[1].as_deref() == Some("88")));
+}
+
+#[test]
+fn case_only_hint_keeps_the_original_unique_slot() {
+    let mut t = table("T", 4, vec![number("K", 4)]);
+    t.primary_key = vec!["K".into()];
+    t.columns[0].data_type = "VARCHAR(1)".into();
+    t.columns[0].low = Some("0".into());
+    t.columns[0].high = Some("z".into());
+    let mut a = analysis();
+    a.literals = vec![
+        (reference("T", "K"), "0".into()),
+        (reference("T", "K"), "B".into()),
+    ];
+    let ts = [t];
+    let g = Generator::new(&ts, 1.0, 10, None, 1, &a).unwrap();
+    let keys: HashSet<_> = generated(&g, 0)
+        .into_iter()
+        .map(|r| r[0].clone().unwrap())
+        .collect();
+    assert!(keys.contains("B"));
+    assert_eq!(
+        keys.iter()
+            .map(|s| s.to_uppercase())
+            .collect::<HashSet<_>>()
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn ordinary_joins_use_valid_anchors_and_ignore_missing_or_empty_columns() {
+    let mut a = analysis();
+    a.literals.push((reference("T", "MISSING"), "99".into()));
+    for col in ["MISSING", "EMPTY", "X"] {
+        a.equalities
+            .push((reference("T", col), reference("T", "Y")));
+    }
+    let mut t = table(
+        "T",
+        4,
+        vec![number("X", 2), number("Y", 2), number("EMPTY", 0)],
+    );
+    t.columns[0].low = Some("20".into());
+    t.columns[2].nullable = true;
+    t.columns[2].nulls = Some(4);
+    let ts = [t];
+    let g = Generator::new(&ts, 1.0, 10, None, 1, &a).unwrap();
+    let rows = generated(&g, 0);
+    assert!(rows.iter().all(|row| row[2].is_none()));
+    for col in [0, 1] {
+        assert!(rows.iter().any(|row| row[col].as_deref() == Some("20")));
+    }
+}
+
+#[test]
+fn empty_index_metadata_cannot_disable_a_real_unique_key() {
+    let mut t = table("T", 3, vec![number("ID", 2)]);
+    t.columns[0].data_type = "BIT".into();
+    t.primary_key = vec!["ID".into()];
+    t.unique_keys = vec![vec![]];
+    let err = Generator::new(&[t], 1.0, 10, None, 1, &analysis())
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("唯一键"));
+}
+
+#[test]
+fn invalid_time_range_identifies_the_table_and_column() {
+    let mut t = table("EVENTS", 2, vec![number("CREATED", 2)]);
+    t.columns[0].data_type = "TIMESTAMP".into();
+    t.columns[0].low = Some("2025-02-01".into());
+    t.columns[0].high = Some("2025-01-31".into());
+    let err = Generator::new(&[t], 1.0, 10, None, 1, &analysis())
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("EVENTS") && err.to_string().contains("CREATED"));
+    assert!(err.root_cause().to_string().contains("上下界"));
+}
+
+#[test]
+fn unique_foreign_key_checks_the_entire_cycle_once_despite_redundant_indexes() {
+    let mut ts = linked_tables();
+    ts[1].primary_key = vec!["X".into(), "Y".into()];
+    ts[1].unique_keys = vec![vec!["X".into(), "Y".into(), "Z".into()]];
+    ts[1].columns[0].data_type = "TINYINT".into();
+    let g = Generator::new(&ts, 1.0, 10, None, 1, &analysis()).unwrap();
+    assert_eq!(generated(&g, 1).len(), 4);
+    ts[0].columns[0].high = Some("128".into());
+    let err = Generator::new(&ts, 1.0, 10, None, 1, &analysis())
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("外键列 X"));
+}
+
+#[test]
+fn single_column_histograms_do_not_override_multicolumn_index_cardinality() {
+    let mut t = table("T", 8, vec![number("A", 2), number("B", 2)]);
+    t.indexes.push(Index {
+        columns: vec!["A".into(), "B".into()],
+        distinct: Some(4),
+        ..Default::default()
+    });
+    t.columns[0].histogram = ["100", "101"]
+        .into_iter()
+        .map(|v| crate::model::Bucket {
+            value: v.into(),
+            count: 4,
+        })
+        .collect();
+    let ts = [t];
+    let g = Generator::new(&ts, 1.0, 10, None, 1, &analysis()).unwrap();
+    let rows = generated(&g, 0);
+    assert!(
+        rows.iter()
+            .all(|r| matches!(r[0].as_deref(), Some("1" | "8")))
+    );
+    assert_eq!(rows.into_iter().collect::<HashSet<_>>().len(), 4);
+}
+
+#[test]
+fn unusable_bucket_and_excess_literals_respect_cardinality() {
+    let mut col = number("N", 1);
+    col.histogram.push(crate::model::Bucket {
+        value: "1".into(),
+        count: 0,
+    });
+    let tables = [table("T", 3, vec![col])];
+    let mut a = analysis();
+    a.literals = vec![
+        (reference("T", "N"), "5".into()),
+        (reference("T", "N"), "9".into()),
+    ];
+    let g = Generator::new(&tables, 1.0, 3, None, 1, &a).unwrap();
+    assert!(g.warnings().iter().any(|w| w.contains("直方图")));
+    assert_eq!(generated(&g, 0), vec![vec![Some("5".into())]; 3]);
+}
+
+#[test]
+fn narrower_child_checks_each_rank_of_a_mixed_key() {
+    let mut tables = linked_tables();
+    tables[1].columns[0].data_type = "SMALLINT".into();
+    tables[1].columns.push(number("K", 2));
+    tables[1].primary_key = vec!["X".into(), "Y".into(), "K".into()];
+    let g = Generator::new(&tables, 1.0, 10, None, 1, &analysis()).unwrap();
+    let children = generated(&g, 1);
+    assert_eq!(children.iter().collect::<HashSet<_>>().len(), 4);
+    assert!(
+        children
+            .iter()
+            .all(|c| generated(&g, 0).iter().any(|p| p[..] == c[..2]))
+    );
+}

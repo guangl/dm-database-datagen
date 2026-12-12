@@ -146,3 +146,6 @@ pub(crate) fn execute() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -7,11 +7,29 @@ use crate::model::Column;
 pub struct Number {
     low: i128,
     high: i128,
-    scale: i32,
+    pub(super) scale: i32,
+    pub(super) storage: RangeInclusive<i128>,
     allowed: RangeInclusive<i128>,
 }
 
-fn decimal(s: &str, scale: i32) -> Option<i128> {
+pub(super) fn fits_binary(value: i128, scale: i32, bits: u32) -> bool {
+    if value == 0 {
+        return true;
+    }
+    let odd = value.unsigned_abs() >> value.trailing_zeros();
+    let fives = 5u128.pow(scale.unsigned_abs());
+    let significand = if scale < 0 {
+        odd.saturating_mul(fives)
+    } else {
+        if !odd.is_multiple_of(fives) {
+            return false;
+        }
+        odd / fives
+    };
+    significand < (1u128 << bits)
+}
+
+pub(super) fn decimal(s: &str, scale: i32) -> Option<i128> {
     let s = s.trim();
     let negative = s.starts_with('-');
     let s = s.strip_prefix(['+', '-']).unwrap_or(s);
@@ -47,11 +65,8 @@ fn decimal(s: &str, scale: i32) -> Option<i128> {
             10_i128.checked_pow(u32::try_from(shift).ok()?)?,
         )
     };
-    let abs = if digits.is_empty() {
-        0
-    } else {
-        digits.parse::<i128>().ok()?
-    };
+    // Zero returned above. Removing all digits from a nonzero value fails the scale check.
+    let abs = digits.parse::<i128>().ok()?;
     let value = abs.checked_mul(multiplier)?;
     Some(if negative { -value } else { value })
 }
@@ -73,9 +88,18 @@ fn format_decimal(value: i128, scale: i32) -> String {
 }
 
 impl Number {
-    pub(super) fn build(col: &Column, kind: &str, n: i128) -> Result<(Domain, bool)> {
+    pub(super) fn build(
+        col: &Column,
+        kind: &str,
+        n: i128,
+        args: Option<&str>,
+    ) -> Result<(Domain, bool)> {
         let low = col.low.as_deref();
         let high = col.high.as_deref();
+        ensure!(
+            args.is_none() || matches!(kind, "DECIMAL" | "DEC" | "NUMBER" | "NUMERIC"),
+            "不支持的类型参数"
+        );
         let (min, max, scale) = match kind {
             "BIT" | "BOOL" | "BOOLEAN" => (0, 1, 0),
             "TINYINT" | "BYTE" => (i8::MIN.into(), i8::MAX.into(), 0),
@@ -85,8 +109,13 @@ impl Number {
             }
             "BIGINT" => (i64::MIN.into(), i64::MAX.into(), 0),
             "DECIMAL" | "DEC" | "NUMBER" | "NUMERIC" => {
-                let precision = col.precision.unwrap_or(38);
-                let scale = col.scale.unwrap_or(0);
+                let (precision, scale) = match args.and_then(|s| s.split_once(',')) {
+                    Some((p, s)) => (Some(p), Some(s)),
+                    None => (args, None),
+                };
+                let precision = super::parameter("precision", col.precision, precision, 38)?;
+                let scale = super::parameter("scale", col.scale, scale, 0)?;
+
                 ensure!(
                     (1..=38).contains(&precision) && (-38..=38).contains(&scale),
                     "暂不支持精度 {precision}、小数位 {scale}"
@@ -115,6 +144,7 @@ impl Number {
                 high,
                 scale,
                 allowed,
+                storage: min..=max,
             }),
             skipped,
         ))
