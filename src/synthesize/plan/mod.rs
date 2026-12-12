@@ -3,6 +3,10 @@ mod dimensions;
 mod keys;
 
 use anyhow::{Context, Result, ensure};
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+};
 
 use super::{ColumnPlan, Domain, Generator, Permutation, Rank, TablePlan, permutation::mix};
 use crate::model::{Column, Table};
@@ -23,24 +27,7 @@ pub(super) fn build(
         plans.push(size.plan(table, seed.wrapping_add(index as u64), &mut warnings)?);
     }
 
-    let parents = tables
-        .iter()
-        .map(|table| {
-            table
-                .foreign_keys
-                .iter()
-                .map(|fk| {
-                    tables
-                        .iter()
-                        .position(|p| p.name == fk.parent)
-                        .with_context(|| {
-                            format!("{} 外键引用的表 {} 未采集", table.name, fk.parent)
-                        })
-                })
-                .collect::<Result<Vec<_>>>()
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let order = dependency_order(&parents)?;
+    let Dependencies { order, parents } = Dependencies::resolve(tables)?;
     for &index in &order {
         let dimensions = dimensions::resolve(index, &parents[index], tables, &mut plans)?;
         keys::apply(&tables[index], &mut plans[index], dimensions, &mut warnings)?;
@@ -53,24 +40,53 @@ pub(super) fn build(
     })
 }
 
-// Preserve the original scan order, including newly ready tables later in the same pass.
-fn dependency_order(parents: &[Vec<usize>]) -> Result<Vec<usize>> {
-    let mut ready = vec![false; parents.len()];
-    let mut order = Vec::with_capacity(parents.len());
-    while order.len() < parents.len() {
-        let previous = order.len();
-        for (index, dependencies) in parents.iter().enumerate() {
-            if !ready[index] && dependencies.iter().all(|&p| ready[p]) {
-                ready[index] = true;
-                order.push(index);
+struct Dependencies {
+    order: Vec<usize>,
+    parents: Vec<Vec<usize>>,
+}
+
+impl Dependencies {
+    fn resolve(tables: &[Table]) -> Result<Self> {
+        let catalog: HashMap<_, _> = tables
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (&t.name, i))
+            .collect();
+        let mut parents = vec![vec![]; tables.len()];
+        let mut children = vec![vec![]; tables.len()];
+        let mut pending = Vec::with_capacity(tables.len());
+        let mut ready = BinaryHeap::new();
+        for (i, t) in tables.iter().enumerate() {
+            for fk in &t.foreign_keys {
+                let &parent = catalog
+                    .get(&fk.parent)
+                    .with_context(|| format!("{} 外键引用的表 {} 未采集", t.name, fk.parent))?;
+                parents[i].push(parent);
+                children[parent].push(i);
+            }
+            pending.push(parents[i].len());
+            if parents[i].is_empty() {
+                ready.push(Reverse((0usize, i)));
+            }
+        }
+        // Preserve the ordering of repeated left-to-right scans of the snapshot.
+        // A newly unblocked earlier table would be visited on the next pass.
+        let mut order = Vec::with_capacity(tables.len());
+        while let Some(Reverse((pass, parent))) = ready.pop() {
+            order.push(parent);
+            for &child in &children[parent] {
+                pending[child] -= 1;
+                if pending[child] == 0 {
+                    ready.push(Reverse((pass + usize::from(child < parent), child)));
+                }
             }
         }
         ensure!(
-            order.len() > previous,
+            order.len() == tables.len(),
             "外键存在循环或自引用，无法按父表先行生成数据"
         );
+        Ok(Self { order, parents })
     }
-    Ok(order)
 }
 
 fn ceil_cap(n: u64) -> usize {
@@ -78,7 +94,7 @@ fn ceil_cap(n: u64) -> usize {
 }
 
 struct Size {
-    source: usize,
+    source: u64,
     count: usize,
 }
 
@@ -90,7 +106,7 @@ impl Size {
         fallback: Option<usize>,
         warnings: &mut Vec<String>,
     ) -> Result<Self> {
-        let source = table.rows.map(ceil_cap).or(fallback).with_context(|| {
+        let source = table.rows.or(fallback.map(|n| n as u64)).with_context(|| {
             format!(
                 "{} 缺少表行数统计，请通过 --fallback-rows 指定缩放前的估计行数",
                 table.name
@@ -114,7 +130,7 @@ impl Size {
         if !column.nullable || table.primary_key.contains(&column.name) || self.source == 0 {
             return 0;
         }
-        let nulls = ceil_cap(column.nulls.unwrap_or(0)).min(self.source);
+        let nulls = column.nulls.unwrap_or(0).min(self.source);
         ((nulls as u128 * self.count as u128 + self.source as u128 / 2) / self.source as u128)
             as usize
     }

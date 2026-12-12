@@ -1,17 +1,18 @@
 mod report;
 
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
 
-use anyhow::{Context, Result, bail, ensure};
-use clap::{ArgGroup, Args};
-use tokio::io::AsyncReadExt;
-
-use super::output::Output;
 use crate::{
     query::{self, input::decode_sql},
     snapshot::Snapshot,
     synthesize::Generator,
 };
+use anyhow::{Context, Result, ensure};
+use clap::{ArgGroup, Args};
 
 #[derive(Args)]
 #[command(group(ArgGroup::new("input").required(true).args(["sql", "sql_file", "snapshot"])))]
@@ -46,57 +47,56 @@ pub(super) struct Options {
 }
 
 impl Options {
-    pub(super) async fn run(self, path: Option<&Path>) -> Result<()> {
-        let input = self.snapshot.as_deref().or(self.sql_file.as_deref());
-        let output = Output::new(path, input)?;
+    pub(super) fn input(&self) -> Option<&Path> {
+        self.snapshot
+            .as_deref()
+            .or_else(|| self.sql_file.as_deref().filter(|p| *p != Path::new("-")))
+    }
+
+    pub(super) fn run(&self, out: &mut dyn Write) -> Result<()> {
         ensure!(
             self.scale.is_finite() && self.scale > 0.0,
             "--scale 必须是正有限数"
         );
         ensure!(self.max_rows > 0, "--max-rows 必须大于零");
-        if let Some(snapshot) = self.snapshot {
-            return output
-                .buffered(move |out| {
-                    let snapshot = Snapshot::from_file(&snapshot)?;
-                    log::info!("分析查询和 {} 张表的统计信息", snapshot.tables.len());
-                    let data = snapshot.analyze()?;
-                    let generator = Generator::new(
-                        &data.tables,
-                        self.scale,
-                        self.max_rows,
-                        self.fallback_rows,
-                        self.seed,
-                        &data.query,
-                    );
-                    report::write(&data, generator, self.rows, out)
-                })
-                .await;
+        if let Some(path) = &self.snapshot {
+            let data = Snapshot::read(path)?;
+            log::info!("分析查询和 {} 张表的统计信息", data.tables.len());
+            let generator = Generator::new(
+                &data.tables,
+                self.scale,
+                self.max_rows,
+                self.fallback_rows,
+                self.seed,
+                &data.query,
+            );
+            return report::write(&data, generator, self.rows, out);
         }
-        let sql = match (self.sql, self.sql_file) {
-            (Some(sql), None) => sql,
-            (None, Some(path)) => read_sql(&path).await?,
-            _ => bail!("需要 --sql、--sql-file 或 --snapshot"),
-        };
-        output
-            .buffered(move |out| {
-                let analysis = query::analyze(&sql, &self.schema)?;
-                Ok(serde_json::to_writer_pretty(out, &analysis)?)
-            })
-            .await
+        let sql = self.read_sql()?;
+        let analysis = query::analyze(&sql, &self.schema)?;
+        Ok(serde_json::to_writer_pretty(out, &analysis)?)
     }
-}
 
-async fn read_sql(path: &Path) -> Result<String> {
-    if path == Path::new("-") {
-        let mut bytes = Vec::new();
-        tokio::io::stdin()
-            .read_to_end(&mut bytes)
-            .await
-            .context("从标准输入读取 SQL 失败")?;
-        return decode_sql(bytes);
+    fn read_sql(&self) -> Result<Cow<'_, str>> {
+        if let Some(sql) = &self.sql {
+            return Ok(sql.as_str().into());
+        }
+        let path = self
+            .sql_file
+            .as_deref()
+            .context("需要 --sql、--sql-file 或 --snapshot")?;
+        let bytes = if path == Path::new("-") {
+            let mut bytes = Vec::new();
+            io::stdin()
+                .lock()
+                .read_to_end(&mut bytes)
+                .context("从标准输入读取 SQL 失败")?;
+            bytes
+        } else {
+            std::fs::read(path).with_context(|| format!("读取 SQL 文件 {} 失败", path.display()))?
+        };
+        Ok(decode_sql(bytes)
+            .with_context(|| format!("解码 SQL 文件 {} 失败", path.display()))?
+            .into())
     }
-    let bytes = tokio::fs::read(path)
-        .await
-        .with_context(|| format!("读取 SQL 文件 {} 失败", path.display()))?;
-    decode_sql(bytes).with_context(|| format!("解码 SQL 文件 {} 失败", path.display()))
 }

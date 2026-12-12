@@ -14,22 +14,23 @@ fn rejects_invalid_names_before_generation() {
     }
 }
 
-#[tokio::test]
-async fn streams_all_batches_in_order_to_a_slow_reader() -> io::Result<()> {
-    use tokio::io::AsyncReadExt;
-
-    let (writer, mut reader) = tokio::io::duplex(256);
+#[test]
+fn streams_in_order_even_with_short_writes() -> io::Result<()> {
+    struct SlowWriter(Vec<u8>);
+    impl Write for SlowWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.write(&buf[..buf.len().min(7)])
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
     let rows = 2_000;
-    let mut bytes = Vec::new();
-    let (generated, read) = tokio::join!(
-        write_sql(writer, "\"T\"", rows),
-        reader.read_to_end(&mut bytes),
-    );
-    generated?;
-    read?;
+    let mut writer = SlowWriter(Vec::new());
+    write_sql(&mut writer, "\"T\"", rows)?;
     let expected: String = (1..=rows)
         .map(|id| format!("INSERT INTO \"T\" (ID, NAME) VALUES ({id}, 'row_{id}');\n"))
         .collect();
-    assert_eq!(bytes, expected.as_bytes());
+    assert_eq!(writer.0, expected.as_bytes());
     Ok(())
 }

@@ -69,7 +69,7 @@ pub(super) fn init() -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn capture(path: &Path, output: Option<PathBuf>) -> Result<()> {
+pub(super) fn capture(path: &Path, output: Option<PathBuf>) -> Result<()> {
     let config = Config::read(path)?;
     config.layout.validate()?;
     let base = path.parent().unwrap_or(Path::new("."));
@@ -81,5 +81,5 @@ pub(super) async fn capture(path: &Path, output: Option<PathBuf>) -> Result<()> 
         incident_plan: config.incident_plan.map(|p| base.join(p)),
         runtime: config.runtime.map(|p| base.join(p)),
     };
-    repro::pack(sources, config.layout, path, Some(&output)).await
+    repro::pack(sources, config.layout, path, Some(&output))
 }

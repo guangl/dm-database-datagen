@@ -1,4 +1,4 @@
-//! Shared output policy for commands that stream to stdout or replace a file.
+//! All streaming commands share the same buffer and commit only complete files.
 use std::{
     fs,
     io::{self, BufWriter, Write},
@@ -7,97 +7,54 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use tempfile::NamedTempFile;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-#[derive(Default)]
-pub(super) struct Output<'a>(Option<&'a Path>);
+const BUFFER_SIZE: usize = 64 * 1024;
 
-impl<'a> Output<'a> {
-    pub(super) fn new<'i>(
-        path: Option<&'a Path>,
-        inputs: impl IntoIterator<Item = &'i Path>,
-    ) -> Result<Self> {
-        if let Some(path) = path
-            && path.try_exists()?
-        {
+pub(super) fn write<'a>(
+    path: Option<&Path>,
+    inputs: impl IntoIterator<Item = &'a Path>,
+    render: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
+    let Some(path) = path else {
+        return buffered(io::stdout().lock(), render);
+    };
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            ensure!(
+                metadata.is_file(),
+                "输出路径须为普通文件：{}",
+                path.display()
+            );
             for input in inputs {
                 if input.try_exists()? {
                     ensure!(
                         !same_file::is_same_file(input, path).context("核对输入与输出文件失败")?,
-                        "输出不能覆盖输入文件"
+                        "输出不能覆盖输入文件：{}",
+                        input.display()
                     );
                 }
             }
         }
-        Ok(Self(path))
-    }
-
-    // Serde, clap and the reproduction scripts write synchronously.
-    pub(super) async fn buffered(
-        self,
-        write: impl FnOnce(&mut dyn Write) -> Result<()> + Send + 'static,
-    ) -> Result<()> {
-        self.write_to(|file| async move {
-            tokio::task::spawn_blocking(move || {
-                let sink: Box<dyn Write> = match file {
-                    Some(file) => Box::new(file),
-                    None => Box::new(io::stdout().lock()),
-                };
-                let mut output = BufWriter::new(sink);
-                write(&mut output)?;
-                Ok(output.flush()?)
-            })
-            .await
-            .context("输出任务中断")?
-        })
-        .await
-    }
-
-    pub(super) async fn stream(
-        self,
-        write: impl AsyncFnOnce(&mut (dyn AsyncWrite + Unpin)) -> Result<()>,
-    ) -> Result<()> {
-        self.write_to(|file| async move {
-            let mut out: Box<dyn AsyncWrite + Unpin> = match file {
-                Some(file) => Box::new(tokio::fs::File::from_std(file)),
-                None => Box::new(tokio::io::stdout()),
-            };
-            write(&mut *out).await?;
-            Ok(out.flush().await?)
-        })
-        .await
-    }
-
-    // Keep the temporary path alive until the writer has successfully flushed.
-    async fn write_to<F: Future<Output = Result<()>>>(
-        self,
-        write: impl FnOnce(Option<fs::File>) -> F,
-    ) -> Result<()> {
-        let Some(path) = self.0 else {
-            return write(None).await;
-        };
-        match fs::symlink_metadata(path) {
-            Ok(metadata) => ensure!(
-                metadata.is_file(),
-                "输出路径须为普通文件：{}",
-                path.display()
-            ),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => {
-                return Err(error).with_context(|| format!("检查输出路径 {} 失败", path.display()));
-            }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => {
+            return Err(error).with_context(|| format!("检查输出路径 {} 失败", path.display()));
         }
-        let parent = path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let (file, staged) = NamedTempFile::new_in(parent)
-            .with_context(|| format!("无法在 {} 中创建输出文件", parent.display()))?
-            .into_parts();
-        write(Some(file)).await?;
-        staged
-            .persist(path)
-            .with_context(|| format!("保存输出文件 {} 失败", path.display()))?;
-        Ok(())
     }
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staged = NamedTempFile::new_in(parent)
+        .with_context(|| format!("无法在 {} 中创建输出文件", parent.display()))?;
+    buffered(&mut staged, render)?;
+    staged
+        .persist(path)
+        .with_context(|| format!("保存输出文件 {} 失败", path.display()))?;
+    Ok(())
+}
+
+fn buffered(sink: impl Write, render: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
+    let mut out = BufWriter::with_capacity(BUFFER_SIZE, sink);
+    render(&mut out)?;
+    Ok(out.flush()?)
 }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use clap::Subcommand;
 
-use super::output::Output;
+use super::output;
 use crate::repro::{Case, Layout, Sources};
 
 #[derive(Subcommand)]
@@ -53,29 +53,24 @@ pub(super) enum Action {
     },
 }
 
-pub(super) async fn pack(
+pub(super) fn pack(
     sources: Sources,
     layout: Layout,
     layout_path: &Path,
     output: Option<&Path>,
 ) -> Result<()> {
-    let destination = Output::new(output, sources.paths().chain([layout_path]))?;
-    destination
-        .buffered(move |out| {
-            let case = sources.capture(&layout)?;
-            Ok(serde_json::to_writer_pretty(out, &case)?)
-        })
-        .await
+    output::write(output, sources.paths().chain([layout_path]), |out| {
+        let case = sources.capture(&layout)?;
+        Ok(serde_json::to_writer_pretty(out, &case)?)
+    })
 }
 
 impl Action {
-    pub(super) async fn run(self, output: Option<&Path>) -> Result<()> {
+    pub(super) fn run(self, output: Option<&Path>) -> Result<()> {
         match self {
-            Self::Profile { layout } => {
-                Output::new(output, [layout.as_path()])?
-                    .buffered(move |out| Layout::read(&layout)?.profile(out))
-                    .await
-            }
+            Self::Profile { layout } => output::write(output, [layout.as_path()], |out| {
+                Layout::read(&layout)?.profile(out)
+            }),
             Self::Pack {
                 snapshot,
                 layout,
@@ -89,19 +84,16 @@ impl Action {
                     incident_plan,
                     runtime,
                 };
-                pack(sources, Layout::read(&layout)?, &layout, output).await
+                pack(sources, Layout::read(&layout)?, &layout, output)
             }
             Self::Sql {
                 case,
                 layout,
                 stats_after,
-            } => {
-                Output::new(output, [case.as_path(), layout.as_path()])?
-                    .buffered(move |out| {
-                        Case::read(&case)?.write_sql(&Layout::read(&layout)?, stats_after, out)
-                    })
-                    .await
-            }
+            } => output::write(output, [case.as_path(), layout.as_path()], |out| {
+                let layout = Layout::read(&layout)?;
+                Case::read(&case, &layout)?.write_sql(&layout, stats_after, out)
+            }),
             Self::Compare {
                 case,
                 snapshot,
@@ -115,20 +107,19 @@ impl Action {
                     incident_plan: None,
                     runtime,
                 };
-                let destination = Output::new(
+                output::write(
                     output,
                     sources.paths().chain([case.as_path(), layout.as_path()]),
-                )?;
-                destination
-                    .buffered(move |out| {
-                        let baseline = Case::read(&case)?;
-                        let target = sources.capture(&Layout::read(&layout)?)?;
+                    |out| {
+                        let layout = Layout::read(&layout)?;
+                        let baseline = Case::read(&case, &layout)?;
+                        let target = sources.capture(&layout)?;
                         Ok(serde_json::to_writer_pretty(
                             out,
-                            &baseline.compare(&target)?,
+                            &baseline.compare(target),
                         )?)
-                    })
-                    .await
+                    },
+                )
             }
         }
     }

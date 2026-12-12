@@ -105,7 +105,7 @@ impl Hints {
     }
 
     fn add_literal(&mut self, column: ColumnRef, expr: &Expr) {
-        let value = match expr {
+        let value = match unnest(expr) {
             Expr::Value(v) | Expr::TypedString(TypedString { value: v, .. }) => match &v.value {
                 Value::SingleQuotedString(s)
                 | Value::NationalStringLiteral(s)
@@ -116,7 +116,7 @@ impl Hints {
                 op: sign @ (UnaryOperator::Minus | UnaryOperator::Plus),
                 expr,
             } => {
-                let Expr::Value(v) = expr.as_ref() else {
+                let Expr::Value(v) = unnest(expr) else {
                     return;
                 };
                 let Value::Number(n, _) = &v.value else {
@@ -128,4 +128,11 @@ impl Hints {
         };
         self.literals.insert((column, value));
     }
+}
+
+fn unnest(mut expr: &Expr) -> &Expr {
+    while let Expr::Nested(inner) = expr {
+        expr = inner;
+    }
+    expr
 }

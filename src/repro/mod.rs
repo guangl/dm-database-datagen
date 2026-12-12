@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::{
     files::{extension, json as read, records},
@@ -16,7 +15,7 @@ use crate::{
     snapshot::{ExecutionPlan, Snapshot},
 };
 
-use plan::Node;
+use plan::{Node, RuntimeNode, runtime};
 use stats::TableStats;
 
 const CASE_VERSION: u32 = 2;
@@ -53,6 +52,24 @@ impl Layout {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        let names = [
+            &self.parent.schema,
+            &self.parent.name,
+            &self.child.schema,
+            &self.child.name,
+            &self.parent_id,
+            &self.child_id,
+            &self.foreign_key,
+            &self.filter_a,
+            &self.filter_b,
+        ];
+        ensure!(
+            names
+                .into_iter()
+                .chain(&self.indexes)
+                .all(|s| !s.trim().is_empty() && !s.contains(char::is_control)),
+            "布局中的表、列、模式和索引名称不能为空或包含控制字符"
+        );
         ensure!(
             self.parent.name != self.child.name
                 && self.filter_a != self.filter_b
@@ -132,21 +149,6 @@ pub(crate) struct Case {
     plan: Vec<Node>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RuntimeNode {
-    actual_rows: Option<u64>,
-    elapsed_us: Option<u64>,
-    spill_bytes: Option<u64>,
-}
-
-fn runtime(path: Option<&Path>, n: usize) -> Result<Option<Vec<RuntimeNode>>> {
-    let Some(p) = path else { return Ok(None) };
-    let rows: Vec<RuntimeNode> = records(p, &["actual_rows", "elapsed_us", "spill_bytes"])?;
-    ensure!(rows.len() == n, "实测指标与计划节点数不同");
-    Ok(Some(rows))
-}
-
 /// The same input set is used to capture a baseline and measure the target.
 pub(crate) struct Sources {
     pub snapshot: PathBuf,
@@ -164,7 +166,7 @@ impl Sources {
     }
 
     pub(crate) fn capture(&self, layout: &Layout) -> Result<Case> {
-        let snapshot = Snapshot::from_file(&self.snapshot)?;
+        let snapshot = Snapshot::read(&self.snapshot)?;
         let groups = records(&self.groups, &["a", "b", "fanout", "parents"])?;
         let incident = self
             .incident_plan
@@ -172,41 +174,68 @@ impl Sources {
             .map(ExecutionPlan::read)
             .transpose()?;
         let plan = plan::nodes(incident.as_ref().unwrap_or(&snapshot.source_plan), layout)?;
+        let stats = stats::collect(&snapshot, layout)?;
+        stats::validate_stats(&stats, layout)?;
         Ok(Case {
             runtime: runtime(self.runtime.as_deref(), plan.len())?,
             version: CASE_VERSION,
             incident_plan: incident.is_some(),
             groups: validate_groups(groups)?,
-            stats: stats::collect(&snapshot, layout)?,
+            stats,
             plan,
         })
     }
 }
 
 impl Case {
-    pub(crate) fn read(path: &Path) -> Result<Self> {
+    // Validate the entire case before emitting any SQL or comparison results.
+    pub(crate) fn read(path: &Path, layout: &Layout) -> Result<Self> {
         let mut case: Self = read(path)?;
         ensure!(
             matches!(case.version, 1 | CASE_VERSION),
             "不支持的复现包版本"
         );
+        if case.version == 1 {
+            stats::upgrade_v1(&mut case.stats)?;
+            case.version = CASE_VERSION;
+        }
         case.groups = validate_groups(case.groups)?;
+        stats::validate_stats(&case.stats, layout)?;
+        ensure!(!case.plan.is_empty(), "复现包中的执行计划为空");
+        for node in &case.plan {
+            node.validate(layout)?;
+        }
+        ensure!(
+            case.runtime
+                .as_ref()
+                .is_none_or(|rows| rows.len() == case.plan.len()),
+            "实测指标与计划节点数不同"
+        );
         Ok(case)
     }
 
-    pub(crate) fn compare(mut self, target: &Self) -> Result<Value> {
-        if self.version == 1 {
-            stats::upgrade_v1(&mut self.stats)?;
+    pub(crate) fn compare(self, target: Self) -> Comparison {
+        Comparison {
+            incident_plan: self.incident_plan,
+            baseline_runtime: self.runtime,
+            target_runtime: target.runtime,
+            operator_differences: plan::differences(self.plan, target.plan),
+            compared_stats_equal: self.stats == target.stats,
+            baseline_stats: self.stats,
+            target_stats: target.stats,
+            groups_equal: self.groups == target.groups,
         }
-        Ok(json!({
-            "incident_plan": self.incident_plan,
-            "baseline_runtime": self.runtime,
-            "target_runtime": target.runtime,
-            "operator_differences": plan::differences(&self.plan, &target.plan),
-            "compared_stats_equal": self.stats == target.stats,
-            "baseline_stats": self.stats,
-            "target_stats": target.stats,
-            "groups_equal": self.groups == target.groups,
-        }))
     }
+}
+
+#[derive(Serialize)]
+pub(crate) struct Comparison {
+    baseline_runtime: Option<Vec<RuntimeNode>>,
+    baseline_stats: Vec<TableStats>,
+    compared_stats_equal: bool,
+    groups_equal: bool,
+    incident_plan: bool,
+    operator_differences: Vec<plan::Difference>,
+    target_runtime: Option<Vec<RuntimeNode>>,
+    target_stats: Vec<TableStats>,
 }

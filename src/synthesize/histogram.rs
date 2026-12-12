@@ -91,6 +91,15 @@ impl Generator<'_> {
                     ));
                     continue;
                 }
+                let distinct: std::collections::HashSet<_> =
+                    weights.iter().map(|(value, _)| value).collect();
+                if distinct.len() != weights.len() {
+                    self.warnings.push(format!(
+                        "{} 列 {} 的直方图包含重复值，已回退到列基数和边界",
+                        t.name, c.name
+                    ));
+                    continue;
+                }
                 plan.histogram =
                     apportion(weights, p.count - plan.nulls, plan.card, &plan.literals);
             }

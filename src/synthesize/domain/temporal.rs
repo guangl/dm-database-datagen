@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use super::{Domain, bounds, point, signed_key};
 use crate::model::Column;
@@ -24,6 +24,9 @@ fn temporal_tick(kind: TimeKind, text: &str) -> Option<i128> {
     match kind {
         TimeKind::Date => {
             let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
+            if !(1..=9999).contains(&date.year()) {
+                return None;
+            }
             Some(
                 date.signed_duration_since(NaiveDate::from_ymd_opt(1970, 1, 1)?)
                     .num_days()
@@ -39,15 +42,22 @@ fn temporal_tick(kind: TimeKind, text: &str) -> Option<i128> {
                         .ok()?
                         .and_hms_opt(0, 0, 0)
                 })?;
+            if !(1..=9999).contains(&dt.year()) || dt.nanosecond() >= 1_000_000_000 {
+                return None;
+            }
             Some(dt.and_utc().timestamp_micros().into())
         }
         TimeKind::Time => {
             let t = NaiveTime::parse_from_str(text, "%H:%M:%S%.f").ok()?;
-            // Chrono can represent a leap second past the last tick of the day.
-            // A TIME value has no date to carry that overflow into.
-            let tick = i128::from(t.num_seconds_from_midnight()) * 1_000_000
-                + i128::from(t.nanosecond() / 1000);
-            (tick < MICROS_PER_DAY).then_some(tick)
+            // Chrono represents leap seconds with an extra billion nanoseconds.
+            // Such a TIME can otherwise land at or beyond 24:00:00 when re-encoded.
+            if t.nanosecond() >= 1_000_000_000 {
+                return None;
+            }
+            Some(
+                i128::from(t.num_seconds_from_midnight()) * 1_000_000
+                    + i128::from(t.nanosecond() / 1000),
+            )
         }
     }
 }

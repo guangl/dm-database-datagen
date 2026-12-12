@@ -67,40 +67,42 @@ impl Generator<'_> {
         ))
     }
 
-    fn hint(&mut self, (t, c): (usize, usize), s: &str, key_literal: bool) {
-        let p = &mut self.plans[t];
-        let col = &mut p.columns[c];
-        let tdef = &self.tables[t];
-        let def = &tdef.columns[c];
-        if col.literals.len() >= col.card || p.count == col.nulls {
-            return;
-        }
-        let Some(target) = col.domain.literal(def, s) else {
-            return;
-        };
-        if col.protected {
-            if !key_literal {
+    fn hint(&mut self, (mut t, mut c): (usize, usize), s: &str, key_literal: bool) {
+        loop {
+            let p = &mut self.plans[t];
+            let col = &mut p.columns[c];
+            let tdef = &self.tables[t];
+            let def = &tdef.columns[c];
+            if col.literals.len() >= col.card || p.count == col.nulls {
                 return;
             }
-            if let Some(fk) = &col.reference {
-                if !fk.composite {
-                    let parent = (fk.table, fk.column);
-                    self.hint(parent, s, true);
+            let Some(target) = col.domain.literal(def, s) else {
+                return;
+            };
+            if col.protected {
+                if !key_literal {
+                    return;
                 }
-                return;
+                if let Some(fk) = &col.reference {
+                    if fk.composite {
+                        return;
+                    }
+                    (t, c) = (fk.table, fk.column);
+                    continue;
+                }
+                let name = std::slice::from_ref(&def.name);
+                let single_unique = tdef.primary_key == name
+                    || tdef.unique_keys.iter().any(|k| k == name)
+                    || tdef
+                        .indexes
+                        .iter()
+                        .any(|ix| ix.unique && ix.columns == name);
+                if !single_unique {
+                    return;
+                }
             }
-            let name = std::slice::from_ref(&def.name);
-            let single_unique = tdef.primary_key == name
-                || tdef.unique_keys.iter().any(|k| k == name)
-                || tdef
-                    .indexes
-                    .iter()
-                    .any(|ix| ix.unique && ix.columns == name);
-            if !single_unique {
-                return;
-            }
+            return col.insert_literal(def, target);
         }
-        col.insert_literal(def, target);
     }
 
     pub(super) fn apply_workload(&mut self, analysis: &Analysis) {

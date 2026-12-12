@@ -120,30 +120,34 @@ impl<'a> Generator<'a> {
             .collect())
     }
 
-    fn value(&self, table: usize, ordinal: usize, column: usize) -> Option<String> {
-        let plan = &self.plans[table];
-        let col = &plan.columns[column];
-        let ordinal = if matches!(col.rank, Rank::Independent) && !col.protected {
-            col.permutation.apply(ordinal, plan.count)
-        } else {
-            ordinal
-        };
-        if ordinal >= plan.count - col.nulls {
-            return None;
+    fn value(&self, mut table: usize, mut ordinal: usize, mut column: usize) -> Option<String> {
+        // Dependencies are acyclic. Follow them without consuming a stack frame per table.
+        loop {
+            let plan = &self.plans[table];
+            let col = &plan.columns[column];
+            if matches!(col.rank, Rank::Independent) && !col.protected {
+                ordinal = col.permutation.apply(ordinal, plan.count);
+            }
+            if ordinal >= plan.count - col.nulls {
+                return None;
+            }
+            if !col.histogram.is_empty() {
+                let i = col.histogram.partition_point(|(end, _)| *end <= ordinal);
+                return Some(col.histogram[i].1.clone());
+            }
+            let rank = col.rank.at(ordinal, col.card);
+            if let Some(parent) = &col.reference {
+                table = parent.table;
+                column = parent.column;
+                ordinal = rank;
+                continue;
+            }
+            let value = col.domain.value(rank, col.card);
+            if col.substitutions.is_empty() {
+                return Some(value);
+            }
+            let key = col.key(&value);
+            return Some(col.substitutions.get(&key).cloned().unwrap_or(value));
         }
-        if !col.histogram.is_empty() {
-            let i = col.histogram.partition_point(|(end, _)| *end <= ordinal);
-            return Some(col.histogram[i].1.clone());
-        }
-        let rank = col.rank.at(ordinal, col.card);
-        if let Some(parent) = &col.reference {
-            return self.value(parent.table, rank, parent.column);
-        }
-        let value = col.domain.value(rank, col.card);
-        if col.substitutions.is_empty() {
-            return Some(value);
-        }
-        let key = col.key(&value);
-        Some(col.substitutions.get(&key).cloned().unwrap_or(value))
     }
 }

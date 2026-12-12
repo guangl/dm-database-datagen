@@ -5,18 +5,14 @@ mod output;
 mod plugin;
 mod repro;
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-    process::ExitCode,
-    time::Instant,
-};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
-
-use output::Output;
 
 #[derive(Parser)]
 #[command(name = "datagen", bin_name = "datagen", version, about)]
@@ -80,47 +76,46 @@ enum Command {
     PluginInfo,
 }
 
-impl Command {
-    async fn run(self) -> Result<()> {
-        match self {
-            Self::Init => config::init(),
-            Self::Capture { config, output } => {
-                config::capture(
-                    config.as_deref().unwrap_or(Path::new("datagen.toml")),
-                    output,
-                )
-                .await
-            }
-            Self::Repro { action, output } => action.run(output.as_deref()).await,
-            Self::FromSql { options, output } => options.run(output.as_deref()).await,
-            Self::Generate {
-                table,
-                rows,
-                output,
-            } => {
-                Output::new(output.as_deref(), [])?
-                    .stream(async |out| Ok(generate::write_sql(out, &table, rows).await?))
-                    .await
-            }
-            Self::Completions { shell } => {
-                Output::default()
-                    .buffered(move |out| {
-                        let mut script = Vec::new();
-                        clap_complete::generate(shell, &mut Cli::command(), "datagen", &mut script);
-                        Ok(out.write_all(&script)?)
-                    })
-                    .await
-            }
-            Self::PluginInfo => {
-                Output::default()
-                    .buffered(|out| Ok(plugin::write_info(out)?))
-                    .await
-            }
+fn run(command: Command) -> Result<()> {
+    match command {
+        Command::Init => config::init(),
+        Command::Capture { config, output } => config::capture(
+            config.as_deref().unwrap_or(Path::new("datagen.toml")),
+            output,
+        ),
+        Command::Repro { action, output } => action.run(output.as_deref()),
+        Command::FromSql { options, output } => {
+            output::write(output.as_deref(), options.input(), |out| options.run(out))
         }
+        Command::Generate {
+            table,
+            rows,
+            output,
+        } => output::write(output.as_deref(), [], |out| {
+            Ok(generate::write_sql(out, &table, rows)?)
+        }),
+        Command::Completions { shell } => output::write(None, [], |out| {
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "datagen", &mut script);
+            Ok(out.write_all(&script)?)
+        }),
+        Command::PluginInfo => output::write(None, [], |out| Ok(plugin::write_info(out)?)),
     }
 }
 
-pub(crate) async fn execute() -> ExitCode {
+fn broken_pipe(error: &anyhow::Error) -> bool {
+    let kind = error
+        .downcast_ref::<io::Error>()
+        .map(io::Error::kind)
+        .or_else(|| {
+            error
+                .downcast_ref::<serde_json::Error>()
+                .and_then(serde_json::Error::io_error_kind)
+        });
+    kind == Some(io::ErrorKind::BrokenPipe)
+}
+
+pub(crate) fn execute() -> ExitCode {
     let cli = Cli::parse();
     env_logger::Builder::new()
         .filter_level(log::LevelFilter::Off)
@@ -133,20 +128,14 @@ pub(crate) async fn execute() -> ExitCode {
         cli.command,
         Command::Generate { .. } | Command::FromSql { .. }
     );
-    match cli.command.run().await {
+    match run(cli.command) {
         Ok(()) => {
             if log_completion {
                 log::info!("输出完成，耗时 {:.2} 秒", start.elapsed().as_secs_f64());
             }
             ExitCode::SUCCESS
         }
-        Err(error)
-            if error
-                .downcast_ref::<io::Error>()
-                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) =>
-        {
-            ExitCode::SUCCESS
-        }
+        Err(error) if broken_pipe(&error) => ExitCode::SUCCESS,
         Err(error) => {
             if log::log_enabled!(log::Level::Error) {
                 log::error!("datagen: {error:#}");

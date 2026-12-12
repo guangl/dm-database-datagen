@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::{
     model::{Table, TableName},
     query::Analysis,
-    snapshot::{AnalyzedSnapshot, ExecutionPlan},
+    snapshot::{ExecutionPlan, Snapshot},
     synthesize::Generator,
 };
 
@@ -35,7 +35,7 @@ struct Report<'a> {
 }
 
 pub(super) fn write(
-    data: &AnalyzedSnapshot,
+    data: &Snapshot,
     generator: Result<Generator<'_>>,
     rows: bool,
     out: &mut dyn Write,

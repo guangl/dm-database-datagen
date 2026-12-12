@@ -1,5 +1,3 @@
-//! Normalize file formats on input. Reproduction needs only statistics and plans,
-//! while row generation also requires a consistent SQL and foreign-key graph.
 mod files;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,107 +5,104 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    model::{Table, TableName},
-    query::{self, Analysis},
-};
+use crate::model::{Table, TableName};
+use crate::query::{self, Analysis};
+
+const FORMAT_VERSION: u32 = 1;
 
 #[derive(Deserialize, Serialize)]
-pub(crate) struct ExecutionPlan {
+pub struct ExecutionPlan {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Option<String>>>,
 }
 
-pub(crate) struct Snapshot {
-    source_db_id: String,
-    default_schema: String,
-    query: SourceQuery,
-    pub tables: Vec<Table>,
-    pub source_plan: ExecutionPlan,
+impl ExecutionPlan {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.columns.is_empty()
+                && !self.rows.is_empty()
+                && self.rows.iter().all(|row| row.len() == self.columns.len()),
+            "源执行计划不完整，需有表头、数据行且列数一致"
+        );
+        let mut names = BTreeSet::new();
+        ensure!(
+            self.columns.iter().all(|name| {
+                !name.trim().is_empty() && names.insert(name.trim().to_ascii_uppercase())
+            }),
+            "执行计划表头为空或重复"
+        );
+        Ok(())
+    }
 }
 
-// TOML derives its roots from SQL. JSON exports carry an independent root list
-// and do not require parsing SQL for the narrower reproduction workflow.
-enum SourceQuery {
-    Parsed(Analysis),
-    Exported { sql: String, roots: Vec<TableName> },
-}
-
-pub(crate) struct AnalyzedSnapshot {
+/// Both on-disk formats produce a checked snapshot with a single parsed query.
+pub struct Snapshot {
     pub query: Analysis,
     pub tables: Vec<Table>,
     pub source_plan: ExecutionPlan,
 }
 
 impl Snapshot {
-    pub(crate) fn analyze(self) -> Result<AnalyzedSnapshot> {
+    fn new(
+        source: &str,
+        schema: &str,
+        sql: &str,
+        roots: Option<&[TableName]>,
+        tables: Vec<Table>,
+        source_plan: ExecutionPlan,
+    ) -> Result<Self> {
         ensure!(
-            !self.default_schema.is_empty() && !self.source_db_id.trim().is_empty(),
+            !schema.trim().is_empty() && !source.trim().is_empty(),
             "快照缺少源库标识或默认模式"
         );
-        let plan = self.source_plan;
-        ensure!(
-            !plan.columns.is_empty()
-                && !plan.rows.is_empty()
-                && plan.rows.iter().all(|r| r.len() == plan.columns.len()),
-            "快照中的源执行计划不完整"
-        );
-
-        let query = match self.query {
-            SourceQuery::Parsed(query) => query,
-            SourceQuery::Exported { sql, roots } => {
-                let mut query = query::analyze(&sql, &self.default_schema)?;
-                let declared: BTreeSet<_> = roots.iter().collect();
-                resolve_dual(&mut query, &self.default_schema, |name| {
-                    declared.contains(name)
-                });
-                ensure!(
-                    declared.len() == roots.len() && declared == query.tables.iter().collect(),
-                    "快照的基表列表与 SQL 不一致"
-                );
-                query
+        source_plan.validate()?;
+        let mut query = query::analyze(sql, schema)?;
+        let catalog: BTreeMap<_, _> = tables.iter().map(|t| (&t.name, t)).collect();
+        ensure!(catalog.len() == tables.len(), "快照中存在重复的表");
+        // The JSON exporter records whether DUAL is a local table. In TOML its
+        // definition disambiguates it from DM's public one-row relation.
+        query.tables.retain(|t| {
+            t.schema != schema
+                || t.name != "DUAL"
+                || roots.map_or_else(|| catalog.contains_key(t), |names| names.contains(t))
+        });
+        ensure!(!query.tables.is_empty(), "快照未引用可生成数据的基表");
+        if let Some(roots) = roots {
+            let names: BTreeSet<_> = roots.iter().collect();
+            ensure!(
+                names.len() == roots.len() && names.iter().copied().eq(query.tables.iter()),
+                "快照的基表列表与 SQL 不一致"
+            );
+        }
+        let mut pending = query.tables.iter().collect::<Vec<_>>();
+        let mut seen = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name) {
+                continue;
             }
-        };
-        ensure!(!query.tables.is_empty(), "快照的基表列表与 SQL 不一致");
-        validate_tables(&self.tables, &query.tables)?;
-        Ok(AnalyzedSnapshot {
-            query,
-            tables: self.tables,
-            source_plan: plan,
-        })
-    }
-}
-
-// A local DUAL shadows DM's public one-row relation.
-fn resolve_dual(query: &mut Analysis, schema: &str, is_local: impl Fn(&TableName) -> bool) {
-    query
-        .tables
-        .retain(|t| t.schema != schema || t.name != "DUAL" || is_local(t));
-}
-
-fn validate_tables(tables: &[Table], roots: &[TableName]) -> Result<()> {
-    let by_name: BTreeMap<_, _> = tables.iter().map(|t| (&t.name, t)).collect();
-    ensure!(by_name.len() == tables.len(), "快照中存在重复的表");
-    let mut pending = roots.iter().collect::<Vec<_>>();
-    let mut seen = BTreeSet::new();
-    while let Some(name) = pending.pop() {
-        if seen.insert(name) {
-            let table = by_name
+            let table = catalog
                 .get(name)
                 .with_context(|| format!("快照缺少表 {name} 的定义"))?;
             ensure!(!table.ddl.trim().is_empty(), "快照缺少 {name} 的 DDL");
-            let columns: BTreeSet<_> = table.columns.iter().map(|c| &c.name).collect();
+            let mut columns = BTreeSet::new();
             ensure!(
-                !columns.is_empty() && columns.len() == table.columns.len(),
+                !table.columns.is_empty()
+                    && table
+                        .columns
+                        .iter()
+                        .all(|c| { !c.name.trim().is_empty() && columns.insert(&c.name) }),
                 "快照中表 {name} 的列为空或重复"
             );
             pending.extend(table.foreign_keys.iter().map(|f| &f.parent));
         }
+        ensure!(
+            seen.len() == tables.len(),
+            "快照包含 SQL 或其外键未引用的表"
+        );
+        Ok(Self {
+            query,
+            tables,
+            source_plan,
+        })
     }
-    ensure!(
-        seen.len() == by_name.len(),
-        "快照包含 SQL 或其外键未引用的表"
-    );
-
-    Ok(())
 }

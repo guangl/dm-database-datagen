@@ -59,14 +59,17 @@ impl TableStats {
         let indexes = indexes
             .iter()
             .enumerate()
-            .filter_map(|(role, name)| {
-                let index = table.indexes.iter().find(|i| &i.name == name)?;
-                Some(IndexStats {
-                    role,
-                    distinct: index.distinct,
-                    leaf_blocks: index.leaf_blocks,
-                    blevel: index.blevel,
-                })
+            .flat_map(|(role, name)| {
+                table
+                    .indexes
+                    .iter()
+                    .filter(move |i| &i.name == name)
+                    .map(move |index| IndexStats {
+                        role,
+                        distinct: index.distinct,
+                        leaf_blocks: index.leaf_blocks,
+                        blevel: index.blevel,
+                    })
             })
             .collect();
         Ok(Self {
@@ -88,6 +91,13 @@ pub(super) fn collect(snapshot: &Snapshot, layout: &Layout) -> Result<Vec<TableS
                 .iter()
                 .find(|t| &t.name == name)
                 .context("快照缺少布局中的表")?;
+            if name == &layout.child {
+                ensure!(
+                    table.columns.iter().any(|c| c.name == layout.child_id),
+                    "快照缺少布局中的明细主键列 {}",
+                    layout.child_id
+                );
+            }
             TableStats::collect(table, &columns, &layout.indexes)
         })
         .collect()
@@ -98,5 +108,25 @@ pub(super) fn upgrade_v1(stats: &mut [TableStats]) -> Result<()> {
     let child = stats.get_mut(1).context("旧版复现包缺少明细表统计")?;
     ensure!(child.columns.len() == 2, "旧版明细表列统计格式错误");
     child.columns.remove(0);
+    Ok(())
+}
+
+pub(super) fn validate_stats(stats: &[TableStats], layout: &Layout) -> Result<()> {
+    let [parent, child] = stats else {
+        anyhow::bail!("复现包缺少表统计或表数量错误");
+    };
+    ensure!(
+        parent.columns.len() == 3 && child.columns.len() == 1,
+        "复现包列统计数量错误"
+    );
+    let mut seen = vec![false; layout.indexes.len()];
+    for index in stats.iter().flat_map(|t| &t.indexes) {
+        let slot = seen.get_mut(index.role).context("测试布局缺少索引角色")?;
+        ensure!(!*slot, "索引角色 {} 重复映射", index.role);
+        *slot = true;
+    }
+    for (mapped, name) in seen.iter().zip(&layout.indexes) {
+        ensure!(*mapped, "缺少布局索引 {name} 的统计映射");
+    }
     Ok(())
 }

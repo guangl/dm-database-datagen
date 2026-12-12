@@ -35,7 +35,6 @@ impl Layout {
 
     fn gather(&self, stats: &[TableStats], out: &mut dyn Write) -> Result<()> {
         let literal = |name: &str| name.replace('\'', "''");
-        ensure!(stats.len() == 2, "复现包缺少表统计");
         for ((table, columns), baseline) in self.stat_columns().into_iter().zip(stats) {
             writeln!(
                 out,

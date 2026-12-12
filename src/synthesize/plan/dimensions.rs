@@ -12,6 +12,12 @@ pub(super) struct Dimension {
 }
 
 pub(super) fn indices(table: &Table, names: &[String]) -> Result<Vec<usize>> {
+    let mut seen = std::collections::HashSet::new();
+    ensure!(
+        names.iter().all(|name| seen.insert(name)),
+        "{} 的键包含重复列 {names:?}",
+        table.name
+    );
     names
         .iter()
         .map(|name| {

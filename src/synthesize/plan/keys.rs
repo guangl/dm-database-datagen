@@ -28,7 +28,7 @@ pub(super) fn apply(
         plan,
         dimensions,
         by_column,
-        full_keys: Vec::new(),
+        unique_columns: Vec::new(),
         warnings,
     }
     .fit()
@@ -44,7 +44,7 @@ struct Keys<'a> {
     plan: &'a mut TablePlan,
     dimensions: Vec<Dimension>,
     by_column: Vec<usize>,
-    full_keys: Vec<Vec<usize>>,
+    unique_columns: Vec<Vec<usize>>,
     warnings: &'a mut Vec<String>,
 }
 
@@ -55,25 +55,22 @@ impl Keys<'_> {
         if !table.primary_key.is_empty() {
             keys.push(&table.primary_key);
         }
+        ensure!(
+            table.unique_keys.iter().all(|key| !key.is_empty()),
+            "{} 的唯一键没有列",
+            table.name
+        );
         keys.extend(&table.unique_keys);
         keys.extend(
             table
                 .indexes
                 .iter()
-                .filter(|ix| ix.unique)
+                .filter(|ix| ix.unique && !ix.columns.is_empty())
                 .map(|ix| &ix.columns),
         );
         keys.sort_by_key(|k| k.len());
-        let mut applied: Vec<&Vec<String>> = Vec::new();
         for key in keys {
-            if applied
-                .iter()
-                .any(|old| old.iter().all(|c| key.contains(c)))
-            {
-                continue;
-            }
             self.add_group(key, Goal::Unique)?;
-            applied.push(key);
         }
         let mut indexes: Vec<_> = table
             .indexes
@@ -97,12 +94,13 @@ impl Keys<'_> {
         members.sort_unstable();
         members.dedup();
         let unique = matches!(goal, Goal::Unique);
-        // A superset of an already unique key is unique as well.
+        // Compare actual column sets: a composite FK may occupy one dimension
+        // even when the candidate key includes only part of that FK.
         if unique
             && self
-                .full_keys
+                .unique_columns
                 .iter()
-                .any(|key| key.iter().all(|d| members.contains(d)))
+                .any(|key| key.iter().all(|c| columns.contains(c)))
         {
             return Ok(());
         }
@@ -152,8 +150,8 @@ impl Keys<'_> {
         }
         members.sort_by_key(|&d| Reverse(self.dimensions[d].card));
         self.assign(&members, target.min(product), unique);
-        if unique && target == self.plan.count {
-            self.full_keys.push(members);
+        if unique {
+            self.unique_columns.push(columns);
         }
         Ok(())
     }
