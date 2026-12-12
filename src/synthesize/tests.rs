@@ -593,3 +593,77 @@ fn numeric_buckets_respect_storage_and_observed_bounds_beyond_fallback() {
         vec![vec![Some("-5.00".into())], vec![Some("99.99".into())]]
     );
 }
+
+#[test]
+fn text_foreign_keys_check_only_referenced_values_after_substitution() {
+    let mut p = table("P", 2, vec![number("ID", 2)]);
+    p.columns[0].data_type = "VARCHAR(4)".into();
+    p.primary_key = vec!["ID".into()];
+    let mut c = table("C", 3, vec![number("PID", 1)]);
+    c.columns[0].data_type = "VARCHAR(1)".into();
+    c.foreign_keys.push(ForeignKey {
+        columns: vec!["PID".into()],
+        parent: p.name.clone(),
+        parent_columns: p.primary_key.clone(),
+    });
+    let mut tables = [c, p];
+    let mut a = analysis();
+    let id = ColumnRef {
+        table: name("P"),
+        column: "ID".into(),
+    };
+    a.literals = vec![(id.clone(), "A".into()), (id, "中".into())];
+    let g = Generator::new(&tables, 1.0, 10, None, 1, &a).unwrap();
+    assert_eq!(generated(&g, 0), vec![vec![Some("A".into())]; 3]);
+    tables[0].columns[0].distinct = Some(2);
+    let err = Generator::new(&tables, 1.0, 10, None, 1, &a).err().unwrap();
+    assert!(err.to_string().contains("外键列 PID") && err.to_string().contains("需要 3 字节"));
+    tables[0].columns[0].nullable = true;
+    tables[0].columns[0].nulls = Some(2);
+    assert!(Generator::new(&tables, 1.0, 10, None, 1, &a).is_ok());
+}
+
+#[test]
+fn large_text_preserves_long_buckets_unless_width_is_explicit() {
+    let value = "长".repeat(100);
+    for kind in ["CLOB", "NCLOB", "TEXT", "LONG", "LONGVARCHAR"] {
+        let mut col = number("BODY", 1);
+        col.data_type = kind.into();
+        col.histogram.push(crate::snapshot::model::Bucket {
+            value: value.clone(),
+            count: 1,
+        });
+        let mut tables = [table("T", 1, vec![col])];
+        let g = Generator::new(&tables, 1.0, 1, None, 1, &analysis()).unwrap();
+        assert_eq!(g.row(0, 0).unwrap(), vec![Some(value.clone())]);
+        assert!(g.warnings().is_empty());
+        tables[0].columns[0].length = Some(256);
+        let g = Generator::new(&tables, 1.0, 1, None, 1, &analysis()).unwrap();
+        assert!(g.warnings().iter().any(|w| w.contains("直方图")));
+        assert_ne!(g.row(0, 0).unwrap(), vec![Some(value.clone())]);
+    }
+}
+
+#[test]
+fn temporal_scale_has_the_same_limits_in_both_forms() {
+    for kind in ["TIME", "TIMESTAMP", "DATETIME"] {
+        for scale in [-1, 0, 3, 6, 7] {
+            let inline = Column {
+                data_type: format!("{kind}({scale})"),
+                ..Default::default()
+            };
+            let separate = Column {
+                data_type: kind.into(),
+                scale: Some(scale),
+                ..Default::default()
+            };
+            for col in [inline, separate] {
+                assert_eq!(
+                    Domain::new(&col, 2).is_ok(),
+                    (0..=6).contains(&scale),
+                    "{kind} {scale}"
+                );
+            }
+        }
+    }
+}

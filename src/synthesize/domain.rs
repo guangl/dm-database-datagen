@@ -314,8 +314,13 @@ impl Domain {
                 | "LONG"
                 | "NCLOB"
         ) {
-            let length =
-                parameter("length", col.length, args, 256)?.min(usize::MAX as u64) as usize;
+            // The fallback for short strings is not a storage limit for large objects.
+            let default_length = match kind {
+                "TEXT" | "CLOB" | "LONGVARCHAR" | "LONG" | "NCLOB" => u64::MAX,
+                _ => 256,
+            };
+            let length = parameter("length", col.length, args, default_length)?
+                .min(usize::MAX as u64) as usize;
             ensure!(length > 0, "字符宽度为零");
             // With NDV=2 the two observed endpoints are the complete domain, for
             // any character set or collation. They came from this very column.
@@ -346,11 +351,8 @@ impl Domain {
                 1
             } else {
                 let scale = parameter("scale", col.scale, args, 6)?;
-                ensure!(
-                    args.is_none() || (0..=6).contains(&scale),
-                    "时间精度应在 0 到 6 之间"
-                );
-                10_i128.pow(6 - scale.clamp(0, 6) as u32)
+                ensure!((0..=6).contains(&scale), "时间精度应在 0 到 6 之间");
+                10_i128.pow(6 - scale as u32)
             };
             let (min, max, origin) = match kind {
                 TimeKind::Date => (-719162, 2932896, 10957),

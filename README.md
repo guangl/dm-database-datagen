@@ -30,7 +30,9 @@ datagen from-sql --snapshot snapshot.toml --rows -o rows.ndjson
 
 `--rows` 按外键依赖顺序写出，每行是一个 JSON 对象，`table` 标明模式与表名，`values` 按快照中的列顺序排列，值为字符串或 null。默认每表最多生成 10,000 行，可用 `--max-rows` 和 `--scale` 调整。使用 `--fallback-rows` 可为缺少行数统计的表指定估计值。
 
-快照列的 `data_type` 可以直接填写 `VARCHAR(12)`、`DECIMAL(9,2)` 或 `TIMESTAMP(3)`，也可以用 `length`、`precision`、`scale` 单独指定参数。两种写法同时使用时，对应值须一致。生成器按 UTF-8 字节数检查文本宽度。若主键需要的不同值数量超过可生成的组合数，预览会在 `generation_error` 中说明原因，`--rows` 会停止生成。
+快照列的 `data_type` 可以直接填写 `VARCHAR(12)`、`DECIMAL(9,2)` 或 `TIMESTAMP(3)`，也可以用 `length`、`precision`、`scale` 单独指定参数。两种写法同时使用时，对应值须一致。`TIME`、`DATETIME` 和 `TIMESTAMP` 的小数秒精度支持 0 到 6 位，超出范围会报错。
+
+生成器按 UTF-8 字节数检查文本宽度。未指定长度时，普通字符列默认 256 字节，`CLOB`、`NCLOB`、`TEXT`、`LONG` 和 `LONGVARCHAR` 不设此上限。若主键需要的不同值数量超过可生成的组合数，或选中的父键值超过子表文本外键的宽度，预览会在 `generation_error` 中说明原因，`--rows` 会在输出第一行前停止。
 
 **双表复现**可以从一套可运行的示例开始。在空目录运行 `datagen init`，再运行 `datagen capture`，就会生成 `case.json`。换成自己的数据时，修改以下三个输入：
 
