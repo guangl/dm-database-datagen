@@ -62,7 +62,13 @@ mod tests;
 fn indices(table: &Table, names: &[String]) -> Result<Vec<usize>> {
     names
         .iter()
-        .map(|name| {
+        .enumerate()
+        .map(|(pos, name)| {
+            ensure!(
+                !names[..pos].contains(name),
+                "{} 键或索引中列 {name} 重复",
+                table.name
+            );
             table
                 .columns
                 .iter()
@@ -468,13 +474,13 @@ impl<'a> Generator<'a> {
         };
         generator.apply_workload(analysis);
         generator.prepare_histograms();
-        generator.check_reference_widths()?;
+        generator.check_references()?;
         Ok(generator)
     }
 
     // Check selected keys after predicate substitutions, before emitting any rows.
     // Parents are checked first, including when a parent key is itself an FK.
-    fn check_reference_widths(&self) -> Result<()> {
+    fn check_references(&self) -> Result<()> {
         for &t in &self.order {
             let plan = &self.plans[t];
             for dim in &plan.dims {
@@ -484,27 +490,26 @@ impl<'a> Generator<'a> {
                 let parent = reference.parent;
                 for &(child_col, parent_col) in &reference.pairs {
                     let column = &plan.columns[child_col];
-                    let Domain::Text { length, .. } = column.domain else {
-                        continue;
-                    };
-                    if matches!(self.plans[parent].columns[parent_col].domain,
-                        Domain::Text { length: width, .. } if width <= length)
-                    {
+                    let source = &self.plans[parent].columns[parent_col].domain;
+                    if column.domain.covers_storage_of(source) {
                         continue;
                     }
                     // Ranks repeat after one group cycle. Nulls occupy the suffix.
                     let period = dim.group.map_or(dim.card, |(g, _)| plan.groups[g].target);
                     for ordinal in 0..period.min(plan.count - column.nulls) {
                         if let Some(value) = self.value(t, ordinal, child_col) {
-                            ensure!(
-                                value.len() <= length,
-                                "{} 外键列 {} 最多容纳 {length} 字节，引用 {} 列 {} 的值需要 {} 字节",
-                                self.tables[t].name,
-                                self.tables[t].columns[child_col].name,
-                                self.tables[parent].name,
-                                self.tables[parent].columns[parent_col].name,
-                                value.len()
-                            );
+                            column
+                                .domain
+                                .check_reference(source, &value)
+                                .map_err(|err| {
+                                    anyhow::anyhow!(
+                                        "{} 外键列 {} 引用 {} 列 {} 时，{err}",
+                                        self.tables[t].name,
+                                        self.tables[t].columns[child_col].name,
+                                        self.tables[parent].name,
+                                        self.tables[parent].columns[parent_col].name
+                                    )
+                                })?;
                         }
                     }
                 }
@@ -536,16 +541,6 @@ impl<'a> Generator<'a> {
                 {
                     continue;
                 }
-                if dim.card > c.histogram.len() {
-                    self.warnings.push(format!(
-                        "{} 列 {} 样本直方图仅包含 {} 种值，小于目标基数 {}，已按目标基数生成",
-                        t.name,
-                        c.name,
-                        c.histogram.len(),
-                        dim.card
-                    ));
-                    continue;
-                }
                 let mut weights = Vec::new();
                 for bucket in &c.histogram {
                     // Server collation may differ, but text must still fit the column.
@@ -562,6 +557,23 @@ impl<'a> Generator<'a> {
                     self.warnings.push(format!(
                         "{} 列 {} 的直方图包含无法转换的值，已回退到列基数和边界",
                         t.name, c.name
+                    ));
+                    continue;
+                }
+                if histogram::merge_equal(&mut weights).is_none() {
+                    self.warnings.push(format!(
+                        "{} 列 {} 的直方图重复值计数溢出，已回退到列基数和边界",
+                        t.name, c.name
+                    ));
+                    continue;
+                }
+                if dim.card > weights.len() {
+                    self.warnings.push(format!(
+                        "{} 列 {} 样本直方图仅包含 {} 种值，小于目标基数 {}，已按目标基数生成",
+                        t.name,
+                        c.name,
+                        weights.len(),
+                        dim.card
                     ));
                     continue;
                 }

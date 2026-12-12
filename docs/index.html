@@ -83,6 +83,8 @@ datagen repro sql --case case.json --layout datagen.toml -o load.sql</code></pre
         <pre><code>datagen from-sql --sql-file query.sql
 datagen from-sql --snapshot snapshot.toml
 datagen from-sql --snapshot snapshot.toml --rows -o rows.ndjson</code></pre>
+        <p>快照列可填写 <code>VARCHAR(12)</code>、<code>DECIMAL(9,2)</code> 或 <code>TIMESTAMP(3)</code>。单独填写的长度和精度须与类型声明一致。时间的小数秒精度支持 0 到 6 位。</p>
+        <p>预览时检查 <code>generation_error</code> 和 <code>warnings</code>。若选中的父键值超出子列宽度、范围或精度，生成会在输出前停止。直方图会合并转换后相同的值，无法使用时会提示原因并按列基数和边界生成。</p>
         <p>离线生成两列测试记录时，可以直接将 SQL 写入文件。</p>
         <pre><code>datagen generate --table app.demo --rows 2 &gt; sample.sql</code></pre>
       </section>
@@ -91,6 +93,7 @@ datagen from-sql --snapshot snapshot.toml --rows -o rows.ndjson</code></pre>
         <p>当查询在父表上有两个等值过滤条件，并通过单列主外键连接明细表时，可以在测试库重建两个条件的组合分布，以及每组父记录关联的明细行数。两侧各准备一份布局文件，按同一顺序列出对应索引。<a href="https://github.com/guangl/dm-database-datagen#生产数据留在域内的双表查询复现">布局 TOML 示例与完整步骤</a></p>
         <h3>从文件生成复现包</h3>
         <p>首次在空目录运行 <code>datagen init</code> 生成可运行的样例。编辑 <code>datagen.toml</code> 中的布局，在 <code>snapshot.toml</code> 中填写 SQL、表定义和计划，将四列分组计数保存为 <code>groups.csv</code>。运行以下命令生成 <code>case.json</code>。</p>
+        <p>分组列 <code>a</code> 和 <code>b</code> 各自用 0 表示空值，1 表示命中。其余编号按数值升序从 2 连续编号，手填时可以跳号。</p>
         <pre><code>datagen capture</code></pre>
         <p>原始快照、SQL 和生产布局留在域内。复现包仍保留精确的小分组计数和热点频次，审查通过后再将 <code>case.json</code> 交给测试侧。</p>
         <h3>测试侧装载和比较</h3>

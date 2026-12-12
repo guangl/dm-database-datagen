@@ -32,7 +32,11 @@ datagen from-sql --snapshot snapshot.toml --rows -o rows.ndjson
 
 快照列的 `data_type` 可以直接填写 `VARCHAR(12)`、`DECIMAL(9,2)` 或 `TIMESTAMP(3)`，也可以用 `length`、`precision`、`scale` 单独指定参数。两种写法同时使用时，对应值须一致。`TIME`、`DATETIME` 和 `TIMESTAMP` 的小数秒精度支持 0 到 6 位，超出范围会报错。
 
-生成器按 UTF-8 字节数检查文本宽度。未指定长度时，普通字符列默认 256 字节，`CLOB`、`NCLOB`、`TEXT`、`LONG` 和 `LONGVARCHAR` 不设此上限。若主键需要的不同值数量超过可生成的组合数，或选中的父键值超过子表文本外键的宽度，预览会在 `generation_error` 中说明原因，`--rows` 会在输出第一行前停止。
+生成器按 UTF-8 字节数检查文本宽度。未指定长度时，普通字符列默认 256 字节，`CLOB`、`NCLOB`、`TEXT`、`LONG` 和 `LONGVARCHAR` 不设此上限。
+
+复合外键两侧的列按位置配对，每一侧的列名都必须唯一。生成器会检查实际选中的父键值能否放入子列，核对文本宽度、数值范围和精度、日期时间精度。例如，`BIGINT` 父键值 `2147483648` 超出 `INT` 外键范围，`DECIMAL` 父键值 `0.10` 无法用二进制浮点数精确表示。遇到这些情况或主键可用组合不足时，预览会在 `generation_error` 中说明原因，`--rows` 会在输出第一行前停止。
+
+使用频率直方图时，生成器先合并转换后相同的值并累加频数，例如数值列的 `1` 和 `1.00`。若不同值数量不足、累加溢出或某个值无法转换，生成器会改用列基数和边界，并在预览的 `warnings` 中说明原因。
 
 **双表复现**可以从一套可运行的示例开始。在空目录运行 `datagen init`，再运行 `datagen capture`，就会生成 `case.json`。换成自己的数据时，修改以下三个输入：
 

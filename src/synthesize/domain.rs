@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use crate::snapshot::model::Column;
 
@@ -9,6 +9,7 @@ pub(super) enum Domain {
         low: i128,
         high: i128,
         scale: i32,
+        storage: std::ops::RangeInclusive<i128>,
         allowed: std::ops::RangeInclusive<i128>,
     },
     Float {
@@ -28,7 +29,7 @@ pub(super) enum Domain {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TimeKind {
     Date,
     Time,
@@ -149,6 +150,25 @@ fn decimal(s: &str, scale: i32) -> Option<i128> {
     Some(if negative { -value } else { value })
 }
 
+// Parsing as f64 alone can already round distinct integer keys to the same
+// value. Remove powers of two and test the remaining significand exactly.
+fn fits_binary(value: i128, scale: i32, bits: u32) -> bool {
+    if value == 0 {
+        return true;
+    }
+    let odd = value.unsigned_abs() >> value.trailing_zeros();
+    let fives = 5u128.pow(scale.unsigned_abs());
+    let significand = if scale < 0 {
+        odd.saturating_mul(fives)
+    } else {
+        if !odd.is_multiple_of(fives) {
+            return false;
+        }
+        odd / fives
+    };
+    significand < (1u128 << bits)
+}
+
 fn format_decimal(value: i128, scale: i32) -> String {
     if scale == 0 {
         return value.to_string();
@@ -166,9 +186,20 @@ fn format_decimal(value: i128, scale: i32) -> String {
 }
 
 fn temporal_tick(kind: TimeKind, text: &str) -> Option<i128> {
+    // Chrono accepts leap seconds and silently drops excess fractional digits.
+    // Neither can be represented by this generator's microsecond clock.
+    if text
+        .split_once('.')
+        .is_some_and(|(_, f)| f.trim_end_matches('0').len() > 6)
+    {
+        return None;
+    }
     match kind {
         TimeKind::Date => {
             let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
+            if !(1..=9999).contains(&date.year()) {
+                return None;
+            }
             Some(
                 date.signed_duration_since(NaiveDate::from_ymd_opt(1970, 1, 1)?)
                     .num_days()
@@ -184,10 +215,16 @@ fn temporal_tick(kind: TimeKind, text: &str) -> Option<i128> {
                         .ok()?
                         .and_hms_opt(0, 0, 0)
                 })?;
+            if !(1..=9999).contains(&dt.year()) || dt.nanosecond() >= 1_000_000_000 {
+                return None;
+            }
             Some(dt.and_utc().timestamp_micros().into())
         }
         TimeKind::Time => {
             let t = NaiveTime::parse_from_str(text, "%H:%M:%S%.f").ok()?;
+            if t.nanosecond() >= 1_000_000_000 {
+                return None;
+            }
             Some(
                 i128::from(t.num_seconds_from_midnight()) * 1_000_000
                     + i128::from(t.nanosecond() / 1000),
@@ -453,6 +490,7 @@ impl Domain {
                 low,
                 high,
                 scale,
+                storage: min..=max,
                 allowed,
             },
             skipped,
@@ -478,7 +516,7 @@ impl Domain {
             Self::Text {
                 range: Some(TextRange::Ranked { low, high, .. }),
                 ..
-            } => high - low + 1,
+            } => (high - low).saturating_add(1),
             Self::Text { length, .. } => 36_u128.saturating_pow((*length).min(32) as u32),
         };
         size.min(usize::MAX as u128) as usize
@@ -564,6 +602,66 @@ impl Domain {
                 encode(rank as u128, BASE36, width)
             }
         }
+    }
+
+    // A referenced value may have come from another FK, outside this column's
+    // sampled bounds. Only storage constraints can prove all values will fit.
+    pub(super) fn covers_storage_of(&self, parent: &Self) -> bool {
+        match (self, parent) {
+            (Self::Text { length, .. }, Self::Text { length: other, .. }) => length >= other,
+            (
+                Self::Number { scale, storage, .. },
+                Self::Number {
+                    scale: s,
+                    storage: range,
+                    ..
+                },
+            ) => scale == s && storage.contains(range.start()) && storage.contains(range.end()),
+            (
+                Self::Temporal { kind, unit, .. },
+                Self::Temporal {
+                    kind: k, unit: u, ..
+                },
+            ) => kind == k && unit <= u,
+            (Self::Float { single, .. }, Self::Float { single: other, .. }) => !single || *other,
+            _ => false,
+        }
+    }
+
+    pub(super) fn check_reference(&self, parent: &Self, value: &str) -> Result<()> {
+        match self {
+            Self::Text { length, .. } => ensure!(
+                value.len() <= *length,
+                "最多容纳 {length} 字节，父键值需要 {} 字节",
+                value.len()
+            ),
+            Self::Number { scale, storage, .. } => ensure!(
+                decimal(value, *scale).is_some_and(|x| storage.contains(&x)),
+                "父键值超出数值范围或小数位数不匹配"
+            ),
+            Self::Temporal { kind, unit, .. } => ensure!(
+                temporal_tick(*kind, value).is_some_and(|x| x % unit == 0),
+                "父键值与日期时间类型或精度不匹配"
+            ),
+            Self::Float { single, .. } => {
+                let fits = value
+                    .parse::<f64>()
+                    .is_ok_and(|x| x.is_finite() && (!single || f64::from(x as f32) == x));
+                ensure!(fits, "父键值超出浮点范围或精度");
+                if let Self::Number { scale, .. } = parent {
+                    let bits = if *single {
+                        f32::MANTISSA_DIGITS
+                    } else {
+                        f64::MANTISSA_DIGITS
+                    };
+                    ensure!(
+                        decimal(value, *scale).is_some_and(|n| fits_binary(n, *scale, bits)),
+                        "父键值无法用浮点类型精确表示"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     // Predicates may fall outside the short synthetic fallback interval. Only the real
