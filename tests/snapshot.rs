@@ -104,3 +104,43 @@ fn inconsistent_metadata_fails_before_generation() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn toml_distinguishes_a_local_dual_from_the_public_relation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("snapshot.toml");
+    let mut text = String::from(
+        r#"source = "test"
+schema = "APP"
+sql = "SELECT * FROM T CROSS JOIN DUAL"
+plan = "OPERATION\nCSCN2"
+[[tables]]
+name = {schema = "APP", name = "T"}
+ddl = "CREATE TABLE T(ID INT)"
+rows = 2
+columns = [{name = "ID", data_type = "INT", nullable = false}]
+"#,
+    );
+    for n in [1, 2] {
+        fs::write(&path, &text)?;
+        let result = preview(&path)?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report: Value = serde_json::from_slice(&result.stdout)?;
+        assert_eq!(report["query"]["tables"].as_array().unwrap().len(), n);
+        assert_eq!(report["planned_rows"].as_array().unwrap().len(), n);
+        text.push_str(
+            r#"
+[[tables]]
+name = {schema = "APP", name = "DUAL"}
+ddl = "CREATE TABLE DUAL(ID INT)"
+rows = 2
+columns = [{name = "ID", data_type = "INT", nullable = false}]
+"#,
+        );
+    }
+    Ok(())
+}

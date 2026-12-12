@@ -83,6 +83,7 @@ datagen repro sql --case case.json --layout datagen.toml -o load.sql</code></pre
         <pre><code>datagen from-sql --sql-file query.sql
 datagen from-sql --snapshot snapshot.toml
 datagen from-sql --snapshot snapshot.toml --rows -o rows.ndjson</code></pre>
+        <p>生成前检查预览中的 <code>warnings</code> 和 <code>generation_error</code>。使用 <code>-o</code> 时，程序在写入成功后替换目标文件，并拒绝覆盖输入文件。</p>
         <p>离线生成两列测试记录时，可以直接将 SQL 写入文件。</p>
         <pre><code>datagen generate --table app.demo --rows 2 &gt; sample.sql</code></pre>
       </section>
@@ -92,6 +93,7 @@ datagen from-sql --snapshot snapshot.toml --rows -o rows.ndjson</code></pre>
         <h3>从文件生成复现包</h3>
         <p>首次在空目录运行 <code>datagen init</code> 生成可运行的样例。编辑 <code>datagen.toml</code> 中的布局，在 <code>snapshot.toml</code> 中填写 SQL、表定义和计划，将四列分组计数保存为 <code>groups.csv</code>。运行以下命令生成 <code>case.json</code>。</p>
         <pre><code>datagen capture</code></pre>
+        <p>打包和比较时，快照中的基表须与 SQL 一致，计划表头不能重复。布局中的五个列角色和每个索引都要能在对应快照中唯一定位。若分组查询返回 <code>0,0,0,-1</code>，请检查空父键、重复父键和没有对应父记录的明细，修正后重新导出。</p>
         <p>原始快照、SQL 和生产布局留在域内。复现包仍保留精确的小分组计数和热点频次，审查通过后再将 <code>case.json</code> 交给测试侧。</p>
         <h3>测试侧装载和比较</h3>
         <p>在专用测试库准备空表和索引，确保布局中的键和类别列能容纳合成整数。生成并依次执行以下两个 SQL 文件，执行分布查询时将两项参数都绑定为 <code>1</code>。</p>

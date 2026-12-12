@@ -1,4 +1,5 @@
 use super::*;
+use crate::query::ColumnRef;
 use crate::snapshot::model::{Column, ForeignKey, Index, TableName};
 use std::collections::HashSet;
 
@@ -504,5 +505,165 @@ fn missing_stats_and_invalid_endpoint_use_index_cardinality() {
     assert_eq!(
         generated(&g, 0).into_iter().collect::<HashSet<_>>().len(),
         3
+    );
+}
+
+#[test]
+fn full_u128_text_span_saturates_capacity_and_preserves_endpoints() {
+    let mut col = number("K", 3);
+    col.data_type = "VARCHAR".into();
+    col.low = Some("0".repeat(39));
+    col.high = Some(u128::MAX.to_string());
+    let (domain, skipped) = Domain::new(&col, 3).unwrap();
+    assert!(!skipped);
+    assert_eq!(domain.capacity(), usize::MAX);
+    assert_eq!(domain.value(0, 3), col.low.unwrap());
+    assert_eq!(domain.value(2, 3), col.high.unwrap());
+}
+
+#[test]
+fn rejects_unrepresentable_temporal_literals_and_falls_back_for_leap_seconds() {
+    for (kind, literal) in [
+        ("TIME", "23:59:60"),
+        ("TIMESTAMP", "2024-12-31 23:59:60"),
+        ("DATE", "0000-01-01"),
+        ("TIMESTAMP", "+10000-01-01"),
+    ] {
+        let mut col = number("K", 1);
+        col.data_type = kind.into();
+        col.histogram.push(crate::snapshot::model::Bucket {
+            value: literal.into(),
+            count: 1,
+        });
+        let tables = [table("T", 1, vec![col])];
+        let g = Generator::new(&tables, 1.0, 1, None, 0, &analysis()).unwrap();
+        assert!(
+            g.warnings().iter().any(|w| w.contains("无法转换")),
+            "{literal}"
+        );
+        assert_ne!(g.row(0, 0).unwrap()[0].as_deref(), Some(literal));
+    }
+}
+
+#[test]
+fn numeric_hints_respect_storage_limits_even_outside_the_generated_interval() {
+    let mut col = number("K", 2);
+    col.data_type = "TINYINT".into();
+    let (d, _) = Domain::new(&col, 2).unwrap();
+    for (literal, valid) in [
+        ("-129", false),
+        ("-128", true),
+        ("127", true),
+        ("128", false),
+    ] {
+        assert_eq!(d.accepts(&col, literal), valid);
+    }
+}
+
+#[test]
+fn empty_index_metadata_cannot_disable_primary_key_generation() {
+    let mut t = table("T", 5, vec![number("ID", 1)]);
+    t.primary_key = vec!["ID".into()];
+    t.indexes.push(Index {
+        unique: true,
+        ..Default::default()
+    });
+    let ts = [t];
+    let g = Generator::new(&ts, 1.0, 5, None, 3, &analysis()).unwrap();
+    assert_eq!(
+        generated(&g, 0).into_iter().collect::<HashSet<_>>().len(),
+        5
+    );
+}
+
+#[test]
+fn repeated_columns_in_keys_and_foreign_keys_are_rejected() {
+    let mut t = table("T", 2, vec![number("ID", 2)]);
+    t.primary_key = vec!["ID".into(), "ID".into()];
+    assert!(Generator::new(std::slice::from_ref(&t), 1.0, 5, None, 0, &analysis()).is_err());
+    t.primary_key.pop();
+    let mut child = table("C", 2, vec![number("A", 2), number("B", 2)]);
+    child.foreign_keys.push(ForeignKey {
+        columns: vec!["A".into(), "B".into()],
+        parent: t.name.clone(),
+        parent_columns: vec!["ID".into(), "ID".into()],
+    });
+    assert!(Generator::new(&[t, child], 1.0, 5, None, 0, &analysis()).is_err());
+}
+
+#[test]
+fn normalized_histogram_duplicates_do_not_reduce_cardinality() {
+    let mut c = number("K", 2);
+    c.histogram = ["1", "1.0"]
+        .map(|value| crate::snapshot::model::Bucket {
+            value: value.into(),
+            count: 5,
+        })
+        .to_vec();
+    let tables = [table("T", 10, vec![c])];
+    let g = Generator::new(&tables, 1.0, 10, None, 0, &analysis()).unwrap();
+    assert!(g.warnings().iter().any(|w| w.contains("重复值")));
+    assert_eq!(
+        generated(&g, 0).into_iter().collect::<HashSet<_>>().len(),
+        2
+    );
+}
+
+#[test]
+fn stable_dependency_order_and_deep_foreign_key_hints() {
+    fn linked(i: usize, parent: Option<usize>) -> Table {
+        let mut t = table(&format!("T{i}"), 1, vec![number("ID", 1)]);
+        t.primary_key = vec!["ID".into()];
+        if let Some(p) = parent {
+            t.foreign_keys.push(ForeignKey {
+                columns: t.primary_key.clone(),
+                parent: name(&format!("T{p}")),
+                parent_columns: t.primary_key.clone(),
+            });
+        }
+        t
+    }
+    let tables = [
+        linked(0, Some(1)),
+        linked(1, None),
+        linked(2, Some(1)),
+        linked(3, None),
+        linked(4, Some(0)),
+    ];
+    let g = Generator::new(&tables, 1.0, 1, None, 0, &analysis()).unwrap();
+    assert_eq!(g.order(), &[1, 2, 3, 0, 4]);
+
+    let depth = 2048;
+    let tables: Vec<_> = (0..depth)
+        .map(|i| linked(i, (i + 1 < depth).then_some(i + 1)))
+        .collect();
+    let mut query = analysis();
+    query.literals.push((
+        ColumnRef {
+            table: name("T0"),
+            column: "ID".into(),
+        },
+        "42".into(),
+    ));
+    let g = Generator::new(&tables, 1.0, 1, None, 0, &query).unwrap();
+    assert!(g.order().iter().copied().eq((0..depth).rev()));
+    assert_eq!(g.row(0, 0).unwrap(), vec![Some("42".into())]);
+    assert_eq!(g.row(0, 0).unwrap(), g.row(depth - 1, 0).unwrap());
+}
+
+#[test]
+fn scaling_large_sources_keeps_the_null_fraction_before_platform_clamping() {
+    let mut c = number("X", 10);
+    c.nullable = true;
+    c.nulls = Some(5_000_000_000);
+    let tables = [table("T", 10_000_000_000, vec![c])];
+    let g = Generator::new(&tables, 1e-9, 20, None, 0, &analysis()).unwrap();
+    assert_eq!(g.row_count(0), 10);
+    assert_eq!(
+        generated(&g, 0)
+            .iter()
+            .filter(|row| row[0].is_none())
+            .count(),
+        5
     );
 }

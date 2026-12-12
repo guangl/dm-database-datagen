@@ -1,12 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{ArgGroup, Args};
 use serde::Serialize;
-use tokio::io::AsyncReadExt;
 
 use crate::{
-    cli::write_buffered,
     query::Analysis,
     query::input::decode_sql,
     snapshot::model::{Table, TableName},
@@ -47,18 +49,47 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn check_output(&self, output: &Path) -> Result<()> {
-        // Preserve the original SQL or snapshot when writing a report.
-        if let Some(input) = self.snapshot.as_ref().or(self.sql_file.as_ref())
-            && output.try_exists()?
-            && input.try_exists()?
-        {
-            ensure!(
-                !same_file::is_same_file(input, output).context("核对输入与输出文件失败")?,
-                "输出不能覆盖输入文件"
-            );
+    pub fn input(&self) -> Option<&Path> {
+        self.snapshot
+            .as_deref()
+            .or_else(|| self.sql_file.as_deref().filter(|p| *p != Path::new("-")))
+    }
+
+    pub fn run(&self, out: &mut dyn Write) -> Result<()> {
+        ensure!(
+            self.scale.is_finite() && self.scale > 0.0,
+            "--scale 必须是正有限数"
+        );
+        ensure!(self.max_rows > 0, "--max-rows 必须大于零");
+        if let Some(path) = &self.snapshot {
+            return write_snapshot(Snapshot::read(path)?, self, out);
         }
-        Ok(())
+        let sql = self.read_sql()?;
+        let analysis = crate::query::analyze(&sql, &self.schema)?;
+        Ok(serde_json::to_writer_pretty(out, &analysis)?)
+    }
+
+    fn read_sql(&self) -> Result<Cow<'_, str>> {
+        if let Some(sql) = &self.sql {
+            return Ok(sql.as_str().into());
+        }
+        let path = self
+            .sql_file
+            .as_deref()
+            .context("需要 --sql、--sql-file 或 --snapshot")?;
+        let bytes = if path == Path::new("-") {
+            let mut bytes = Vec::new();
+            io::stdin()
+                .lock()
+                .read_to_end(&mut bytes)
+                .context("从标准输入读取 SQL 失败")?;
+            bytes
+        } else {
+            std::fs::read(path).with_context(|| format!("读取 SQL 文件 {} 失败", path.display()))?
+        };
+        Ok(decode_sql(bytes)
+            .with_context(|| format!("解码 SQL 文件 {} 失败", path.display()))?
+            .into())
     }
 }
 
@@ -86,49 +117,9 @@ struct Report {
     target_plan: Option<ExecutionPlan>,
 }
 
-pub async fn run(options: Options, file: Option<std::fs::File>) -> Result<()> {
-    ensure!(
-        options.scale.is_finite() && options.scale > 0.0,
-        "--scale 必须是正有限数"
-    );
-    ensure!(options.max_rows > 0, "--max-rows 必须大于零");
-    let Some(ref snapshot_path) = options.snapshot else {
-        let sql = match (options.sql, options.sql_file) {
-            (Some(sql), None) => sql,
-            (None, Some(path)) if path == Path::new("-") => {
-                let mut bytes = Vec::new();
-                tokio::io::stdin()
-                    .read_to_end(&mut bytes)
-                    .await
-                    .context("从标准输入读取 SQL 失败")?;
-                decode_sql(bytes)?
-            }
-            (None, Some(path)) => {
-                let bytes = tokio::fs::read(&path)
-                    .await
-                    .with_context(|| format!("读取 SQL 文件 {} 失败", path.display()))?;
-                decode_sql(bytes)
-                    .with_context(|| format!("解码 SQL 文件 {} 失败", path.display()))?
-            }
-            _ => bail!("需要 --sql、--sql-file 或 --snapshot"),
-        };
-        let analysis = crate::query::analyze(&sql, &options.schema)?;
-        return write_buffered(file, move |out| {
-            Ok(serde_json::to_writer_pretty(out, &analysis)?)
-        })
-        .await;
-    };
-    let snapshot = Snapshot::read(snapshot_path).await?;
-    write_buffered(file, move |out| write_snapshot(snapshot, options, out)).await
-}
-
-fn write_snapshot(
-    snapshot: Snapshot,
-    options: Options,
-    out: &mut dyn std::io::Write,
-) -> Result<()> {
+fn write_snapshot(snapshot: Snapshot, options: &Options, out: &mut dyn Write) -> Result<()> {
     log::info!("分析查询和 {} 张表的统计信息", snapshot.tables.len());
-    let analysis = snapshot.analyze()?;
+    let analysis = snapshot.query;
     let tables = &snapshot.tables;
     let generator = Generator::new(
         tables,

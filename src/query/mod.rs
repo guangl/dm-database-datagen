@@ -1,19 +1,15 @@
 pub(crate) mod input;
+mod parser;
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use serde::Serialize;
-use sqlparser::{
-    ast::{
-        BinaryOperator, Expr, Ident, InTarget, JoinConstraint, JoinOperator, ObjectNamePart, Query,
-        Select, SetExpr, Statement, TableFactor, TableWithJoins, TypedString, UnaryOperator, Value,
-        Visit, Visitor,
-    },
-    dialect::Dialect,
-    parser::Parser,
-    tokenizer::{Token, Tokenizer, Whitespace},
+use sqlparser::ast::{
+    BinaryOperator, Expr, Ident, InTarget, JoinConstraint, JoinOperator, ObjectNamePart, Query,
+    Select, SetExpr, TableFactor, TableWithJoins, TypedString, UnaryOperator, Value, Visit,
+    Visitor,
 };
 
 use crate::snapshot::model::TableName;
@@ -32,71 +28,8 @@ pub struct Analysis {
     pub literals: Vec<(ColumnRef, String)>,
 }
 
-#[derive(Debug)]
-struct DmDialect;
-
-impl Dialect for DmDialect {
-    fn is_identifier_start(&self, ch: char) -> bool {
-        ch.is_alphabetic() || ch == '_'
-    }
-
-    fn is_identifier_part(&self, ch: char) -> bool {
-        self.is_identifier_start(ch) || ch.is_ascii_digit() || matches!(ch, '$' | '#')
-    }
-
-    fn is_delimited_identifier_start(&self, ch: char) -> bool {
-        ch == '"'
-    }
-
-    fn supports_connect_by(&self) -> bool {
-        true
-    }
-}
-
 pub fn analyze(sql: &str, default_schema: &str) -> Result<Analysis> {
-    let sql = sql.trim_start_matches('\u{feff}').trim();
-    ensure!(!sql.contains('\0'), "SQL 包含空字符");
-    let tokens = Tokenizer::new(&DmDialect, sql).tokenize_with_location()?;
-    let mut end = sql.len();
-    for token in &tokens {
-        match &token.token {
-            Token::Whitespace(Whitespace::MultiLineComment(s)) => {
-                ensure!(
-                    !s.contains("/*") && !s.starts_with('!'),
-                    "不支持嵌套或可执行注释"
-                );
-            }
-            Token::Whitespace(_) => (),
-            _ if end != sql.len() => bail!("仅支持一条 SELECT 查询"),
-            Token::SemiColon => {
-                // Token spans count Unicode characters, whereas Rust slices count bytes.
-                let start = token.span.start;
-                let line_start = sql
-                    .split_inclusive('\n')
-                    .take(start.line as usize - 1)
-                    .map(str::len)
-                    .sum::<usize>();
-                end = line_start
-                    + sql[line_start..]
-                        .char_indices()
-                        .nth(start.column as usize - 1)
-                        .context("无法定位 SQL 终结符")?
-                        .0;
-            }
-            Token::DollarQuotedString(_) | Token::EscapedStringLiteral(_) => {
-                bail!("不支持该方言的字符串语法，请使用单引号字符串");
-            }
-            _ => (),
-        }
-    }
-
-    let statements = Parser::new(&DmDialect)
-        .with_tokens_with_locations(tokens)
-        .parse_statements()
-        .context("无法解析 SQL")?;
-    let [Statement::Query(query)] = statements.as_slice() else {
-        bail!("仅支持一条只读 SELECT 或 WITH … SELECT 查询");
-    };
+    let (sql, query) = parser::parse(sql)?;
     let mut visitor = Analyzer {
         default_schema,
         scopes: vec![],
@@ -109,7 +42,7 @@ pub fn analyze(sql: &str, default_schema: &str) -> Result<Analysis> {
     }
     ensure!(!visitor.tables.is_empty(), "查询未引用可生成数据的基表");
     Ok(Analysis {
-        sql: sql[..end].trim_end().to_owned(),
+        sql: sql.to_owned(),
         tables: visitor.tables.into_iter().collect(),
         equalities: visitor.equalities.into_iter().collect(),
         literals: visitor.literals.into_iter().collect(),
@@ -392,7 +325,7 @@ impl Analyzer<'_> {
     }
 
     fn add_literal(&mut self, column: ColumnRef, expr: &Expr) {
-        let value = match expr {
+        let value = match unnest(expr) {
             Expr::Value(v) | Expr::TypedString(TypedString { value: v, .. }) => match &v.value {
                 Value::SingleQuotedString(s)
                 | Value::NationalStringLiteral(s)
@@ -403,7 +336,7 @@ impl Analyzer<'_> {
                 op: sign @ (UnaryOperator::Minus | UnaryOperator::Plus),
                 expr,
             } => {
-                let Expr::Value(v) = expr.as_ref() else {
+                let Expr::Value(v) = unnest(expr) else {
                     return;
                 };
                 let Value::Number(n, _) = &v.value else {
@@ -417,11 +350,17 @@ impl Analyzer<'_> {
     }
 }
 
+fn unnest(mut expr: &Expr) -> &Expr {
+    while let Expr::Nested(inner) = expr {
+        expr = inner;
+    }
+    expr
+}
+
 fn column(expr: &Expr, bindings: &[Binding]) -> Option<ColumnRef> {
-    let parts = match expr {
+    let parts = match unnest(expr) {
         Expr::Identifier(id) => std::slice::from_ref(id),
         Expr::CompoundIdentifier(parts) => parts,
-        Expr::Nested(expr) => return column(expr, bindings),
         _ => return None,
     };
     resolve_column(parts, bindings)

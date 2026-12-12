@@ -1,10 +1,7 @@
 pub(crate) mod files;
 pub(crate) mod model;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -12,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::query::{self, Analysis};
 use model::{Table, TableName};
 
-pub const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 1;
 
 #[derive(Deserialize, Serialize)]
 pub struct ExecutionPlan {
@@ -20,80 +17,93 @@ pub struct ExecutionPlan {
     pub rows: Vec<Vec<Option<String>>>,
 }
 
-#[derive(Deserialize)]
+impl ExecutionPlan {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.columns.is_empty()
+                && !self.rows.is_empty()
+                && self.rows.iter().all(|row| row.len() == self.columns.len()),
+            "源执行计划不完整，需有表头、数据行且列数一致"
+        );
+        let mut names = BTreeSet::new();
+        ensure!(
+            self.columns.iter().all(|name| {
+                !name.trim().is_empty() && names.insert(name.trim().to_ascii_uppercase())
+            }),
+            "执行计划表头为空或重复"
+        );
+        Ok(())
+    }
+}
+
+/// Both on-disk formats produce a checked snapshot with a single parsed query.
 pub struct Snapshot {
-    pub format_version: u32,
-    pub source_db_id: String,
-    pub default_schema: String,
-    pub sql: String,
-    pub roots: Vec<TableName>,
+    pub query: Analysis,
     pub tables: Vec<Table>,
     pub source_plan: ExecutionPlan,
 }
 
 impl Snapshot {
-    pub async fn read(path: &Path) -> Result<Self> {
-        let path = path.to_owned();
-        let snapshot = tokio::task::spawn_blocking(move || Self::from_file(&path))
-            .await
-            .context("读取快照任务中断")??;
+    fn new(
+        source: &str,
+        schema: &str,
+        sql: &str,
+        roots: Option<&[TableName]>,
+        tables: Vec<Table>,
+        source_plan: ExecutionPlan,
+    ) -> Result<Self> {
         ensure!(
-            snapshot.format_version == FORMAT_VERSION,
-            "不支持快照版本 {}，需要版本 {FORMAT_VERSION}",
-            snapshot.format_version
-        );
-        Ok(snapshot)
-    }
-
-    pub fn analyze(&self) -> Result<Analysis> {
-        ensure!(
-            !self.default_schema.is_empty() && !self.source_db_id.trim().is_empty(),
+            !schema.trim().is_empty() && !source.trim().is_empty(),
             "快照缺少源库标识或默认模式"
         );
-        ensure!(
-            !self.source_plan.columns.is_empty()
-                && !self.source_plan.rows.is_empty()
-                && self
-                    .source_plan
-                    .rows
-                    .iter()
-                    .all(|r| r.len() == self.source_plan.columns.len()),
-            "快照中的源执行计划不完整"
-        );
-        let mut analysis = query::analyze(&self.sql, &self.default_schema)?;
-        let roots: BTreeSet<_> = self.roots.iter().collect();
-        // The exporter distinguishes a local table named DUAL from DM's public one-row relation.
-        analysis
-            .tables
-            .retain(|t| t.schema != self.default_schema || t.name != "DUAL" || roots.contains(t));
-        ensure!(
-            !roots.is_empty()
-                && roots.len() == self.roots.len()
-                && roots == analysis.tables.iter().collect(),
-            "快照的基表列表与 SQL 不一致"
-        );
-        let tables: BTreeMap<_, _> = self.tables.iter().map(|t| (&t.name, t)).collect();
-        ensure!(tables.len() == self.tables.len(), "快照中存在重复的表");
-        let mut pending = self.roots.iter().collect::<Vec<_>>();
+        source_plan.validate()?;
+        let mut query = query::analyze(sql, schema)?;
+        let catalog: BTreeMap<_, _> = tables.iter().map(|t| (&t.name, t)).collect();
+        ensure!(catalog.len() == tables.len(), "快照中存在重复的表");
+        // The JSON exporter records whether DUAL is a local table. In TOML its
+        // definition disambiguates it from DM's public one-row relation.
+        query.tables.retain(|t| {
+            t.schema != schema
+                || t.name != "DUAL"
+                || roots.map_or_else(|| catalog.contains_key(t), |names| names.contains(t))
+        });
+        ensure!(!query.tables.is_empty(), "快照未引用可生成数据的基表");
+        if let Some(roots) = roots {
+            let names: BTreeSet<_> = roots.iter().collect();
+            ensure!(
+                names.len() == roots.len() && names.iter().copied().eq(query.tables.iter()),
+                "快照的基表列表与 SQL 不一致"
+            );
+        }
+        let mut pending = query.tables.iter().collect::<Vec<_>>();
         let mut seen = BTreeSet::new();
         while let Some(name) = pending.pop() {
-            if seen.insert(name) {
-                let table = tables
-                    .get(name)
-                    .with_context(|| format!("快照缺少表 {name} 的定义"))?;
-                ensure!(!table.ddl.trim().is_empty(), "快照缺少 {name} 的 DDL");
-                let columns: BTreeSet<_> = table.columns.iter().map(|c| &c.name).collect();
-                ensure!(
-                    !columns.is_empty() && columns.len() == table.columns.len(),
-                    "快照中表 {name} 的列为空或重复"
-                );
-                pending.extend(table.foreign_keys.iter().map(|f| &f.parent));
+            if !seen.insert(name) {
+                continue;
             }
+            let table = catalog
+                .get(name)
+                .with_context(|| format!("快照缺少表 {name} 的定义"))?;
+            ensure!(!table.ddl.trim().is_empty(), "快照缺少 {name} 的 DDL");
+            let mut columns = BTreeSet::new();
+            ensure!(
+                !table.columns.is_empty()
+                    && table
+                        .columns
+                        .iter()
+                        .all(|c| { !c.name.trim().is_empty() && columns.insert(&c.name) }),
+                "快照中表 {name} 的列为空或重复"
+            );
+            pending.extend(table.foreign_keys.iter().map(|f| &f.parent));
         }
         ensure!(
             seen.len() == tables.len(),
             "快照包含 SQL 或其外键未引用的表"
         );
-        Ok(analysis)
+        Ok(Self {
+            query,
+            tables,
+            source_plan,
+        })
     }
 }

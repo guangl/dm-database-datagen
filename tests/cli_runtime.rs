@@ -165,3 +165,85 @@ fn sql_file_analysis_uses_the_supplied_schema_and_preserves_input() -> Result<()
     assert_eq!(fs::read_to_string(sql)?, "SELECT ID FROM ORDERS WHERE ID=1");
     Ok(())
 }
+
+#[test]
+fn downstream_closing_a_json_stream_is_success() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("large.sql");
+    fs::write(&path, format!("SELECT '{}' FROM T", "a".repeat(256 * 1024)))?;
+    let mut child = datagen()
+        .args(["--log-level", "off", "from-sql", "--sql-file"])
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    drop(child.stdout.take());
+    let result = child.wait_with_output()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(result.stderr.is_empty());
+    Ok(())
+}
+
+#[test]
+fn refuses_a_directory_as_output_and_keeps_existing_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("existing.txt");
+    fs::write(&file, "keep")?;
+    let result = datagen()
+        .args(["generate", "-o"])
+        .arg(dir.path())
+        .output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("普通文件"));
+    assert_eq!(fs::read_to_string(file)?, "keep");
+    Ok(())
+}
+
+#[test]
+fn inline_stdin_and_utf16_file_resolve_the_same_predicates() -> Result<()> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let sql = "SELECT * FROM 客户 WHERE 编号=(42);";
+    let file = dir.path().join("客户.sql");
+    let bytes: Vec<_> = std::iter::once(0xfeff)
+        .chain(sql.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(&file, &bytes)?;
+    let inline = datagen().args(["from-sql", "--sql", sql]).output()?;
+    let disk = datagen()
+        .args(["from-sql", "--sql-file"])
+        .arg(file)
+        .output()?;
+    let mut child = datagen()
+        .args(["from-sql", "--sql-file", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    child.stdin.take().unwrap().write_all(&bytes)?;
+    let pipe = child.wait_with_output()?;
+    assert!(inline.status.success() && disk.status.success() && pipe.status.success());
+    assert_eq!(inline.stdout, disk.stdout);
+    assert_eq!(inline.stdout, pipe.stdout);
+    let report: Value = serde_json::from_slice(&inline.stdout)?;
+    assert_eq!(report["literals"][0][1], "42");
+    Ok(())
+}
+
+#[test]
+fn init_keeps_existing_input_when_resuming_an_incomplete_setup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let snapshot = dir.path().join("snapshot.toml");
+    fs::write(&snapshot, "user snapshot")?;
+    let output = datagen().current_dir(dir.path()).arg("init").output()?;
+    assert!(output.status.success());
+    assert_eq!(fs::read_to_string(snapshot)?, "user snapshot");
+    assert!(dir.path().join("datagen.toml").is_file());
+    assert!(dir.path().join("groups.csv").is_file());
+    Ok(())
+}

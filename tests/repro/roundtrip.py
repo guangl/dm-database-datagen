@@ -96,6 +96,14 @@ with tempfile.TemporaryDirectory() as directory:
     def measure(db, a, b):
         return [dict(row) for row in db.execute(profile, {"a": a, "b": b})]
 
+    # The sentinel for an invalid relationship must also catch parents whose
+    # IDs are duplicated or NULL when the source has no declared primary key.
+    for values in ["(1,74,55),(1,8,66)", "(NULL,74,55)"]:
+        invalid = database()
+        invalid.executescript("DROP TABLE p; CREATE TABLE p(id,tenant,status); INSERT INTO p VALUES " + values)
+        assert any(row["parents"] == -1 for row in measure(invalid, 74, 55))
+        invalid.close()
+
     source = database()
     source.executescript("""INSERT INTO p VALUES(41,74,55),(52,74,55),(63,8,NULL),(64,9,66);
                             INSERT INTO c VALUES(12,41),(15,41),(18,52);""")
@@ -108,6 +116,11 @@ with tempfile.TemporaryDirectory() as directory:
         table["name"] = {"schema": "main", "name": name}
         for col, new_name in zip(table["columns"], cols):
             col["name"] = new_name
+    # Keep the exported SQL, roots and foreign key consistent with the renamed fixture.
+    raw["sql"] = 'SELECT * FROM "main".P p JOIN "main".C c ON p.ID=c.PID'
+    raw["roots"] = [parent["name"], child["name"]]
+    parent["foreign_keys"] = []
+    child["foreign_keys"] = [{"columns": ["PID"], "parent": parent["name"], "parent_columns": ["ID"]}]
     plan = raw["source_plan"]
     for row in plan["rows"]:
         if row[5] == "ORDERS":
@@ -143,6 +156,7 @@ with tempfile.TemporaryDirectory() as directory:
     legacy_file = root / "legacy.json"
     legacy_file.write_text(json.dumps(legacy))
     assert json.loads(run("compare", "--case", legacy_file, *shared))["compared_stats_equal"]
+    assert run("sql", "--case", legacy_file, "--layout", layout_file, "--stats-after", "2") == sql
     plan["rows"][0][9] = "999"
     snapshot.write_text(json.dumps(raw))
     report = json.loads(run("compare", "--case", case, *shared))

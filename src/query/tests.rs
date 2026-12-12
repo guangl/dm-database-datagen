@@ -163,3 +163,19 @@ fn nested_qualified_predicates_and_join_alias_visibility() {
     assert!(a.literals.is_empty());
     assert!(analyze("SELECT * FROM T /*!bad*/", "APP").is_err());
 }
+
+#[test]
+fn parentheses_preserve_value_hints_but_expressions_are_not_evaluated() {
+    let wrapped = analyze(
+        "SELECT * FROM t WHERE ((id))=(42) AND n IN (('a'), ('b')) AND x=-(2) AND y=(2+1)",
+        "S",
+    )
+    .unwrap();
+    let plain = analyze(
+        "SELECT * FROM t WHERE id=42 AND n IN ('a', 'b') AND x=-2",
+        "S",
+    )
+    .unwrap();
+    assert_eq!(wrapped.literals, plain.literals);
+    assert_eq!(wrapped.literals.len(), 4);
+}

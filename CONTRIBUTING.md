@@ -6,9 +6,11 @@
 
 | 目录 | 内容 |
 | --- | --- |
-| `src/cli/` | 命令行参数、子命令实现和插件入口 |
-| `src/query/` | SQL 文件解码和查询分析 |
-| `src/snapshot/`、`src/synthesize/` | 快照格式、表结构模型和测试数据合成 |
+| `src/cli/` | 命令行参数、配置路径、缓冲输出、文件替换和插件入口 |
+| `src/query/` | SQL 文件解码、单语句解析、表引用和条件分析 |
+| `src/snapshot/` | 文件解码、快照和执行计划校验、表结构模型 |
+| `src/synthesize/` | 外键依赖排序、值域、索引基数、查询条件与逐行合成 |
+| `src/repro/` | 双表布局、复现包兼容性、计划与统计比较、SQL 模板和脚本生成 |
 | `examples/` | 内置 TOML 和 CSV 样例，以及[订单 Demo](examples/README.md) |
 | `tests/` | 顶层为 Cargo 集成测试，`platform/` 验证 Shell 和安装器，`repro/` 验证文件复现流程，`fixtures/` 存放共享样例 |
 | `scripts/` | 覆盖率采集与阈值检查 |

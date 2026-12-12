@@ -1,5 +1,5 @@
 use anyhow::{Result, bail, ensure};
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
 use crate::snapshot::model::Column;
 
@@ -9,6 +9,7 @@ pub(super) enum Domain {
         low: i128,
         high: i128,
         scale: i32,
+        allowed: std::ops::RangeInclusive<i128>,
     },
     Float {
         low: f64,
@@ -168,6 +169,9 @@ fn temporal_tick(kind: TimeKind, text: &str) -> Option<i128> {
     match kind {
         TimeKind::Date => {
             let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
+            if !(1..=9999).contains(&date.year()) {
+                return None;
+            }
             Some(
                 date.signed_duration_since(NaiveDate::from_ymd_opt(1970, 1, 1)?)
                     .num_days()
@@ -183,10 +187,18 @@ fn temporal_tick(kind: TimeKind, text: &str) -> Option<i128> {
                         .ok()?
                         .and_hms_opt(0, 0, 0)
                 })?;
+            if !(1..=9999).contains(&dt.year()) || dt.nanosecond() >= 1_000_000_000 {
+                return None;
+            }
             Some(dt.and_utc().timestamp_micros().into())
         }
         TimeKind::Time => {
             let t = NaiveTime::parse_from_str(text, "%H:%M:%S%.f").ok()?;
+            // Chrono represents leap seconds with an extra billion nanoseconds.
+            // Such a TIME can otherwise land at or beyond 24:00:00 when re-encoded.
+            if t.nanosecond() >= 1_000_000_000 {
+                return None;
+            }
             Some(
                 i128::from(t.num_seconds_from_midnight()) * 1_000_000
                     + i128::from(t.nanosecond() / 1000),
@@ -391,7 +403,17 @@ impl Domain {
             })
             .max(min);
         let (low, high) = bounds(l, h, (start, start.saturating_add(n - 1)), (min, max))?;
-        Ok((Self::Number { low, high, scale }, skipped))
+        // Keep the physical/statistical bounds separate from the short fallback interval.
+        let allowed = l.unwrap_or(min).max(min)..=h.unwrap_or(max).min(max);
+        Ok((
+            Self::Number {
+                low,
+                high,
+                scale,
+                allowed,
+            },
+            skipped,
+        ))
     }
 
     pub(super) fn capacity(&self) -> usize {
@@ -413,7 +435,7 @@ impl Domain {
             Self::Text {
                 range: Some(TextRange::Ranked { low, high, .. }),
                 ..
-            } => high - low + 1,
+            } => (high - low).saturating_add(1),
             Self::Text { length, .. } => 36_u128.saturating_pow((*length).min(32) as u32),
         };
         size.min(usize::MAX as u128) as usize
@@ -421,9 +443,9 @@ impl Domain {
 
     pub(super) fn value(&self, rank: usize, count: usize) -> String {
         match self {
-            Self::Number { low, high, scale } => {
-                format_decimal(point(*low, *high, rank, count), *scale)
-            }
+            Self::Number {
+                low, high, scale, ..
+            } => format_decimal(point(*low, *high, rank, count), *scale),
             Self::Float { low, high, single } => {
                 if rank == 0 {
                     return from_float_key(float_key(*low, *single), *single);
@@ -505,22 +527,9 @@ impl Domain {
     // bounds and storage type constrain a workload literal.
     pub(super) fn accepts(&self, col: &Column, s: &str) -> bool {
         match self {
-            Self::Number { scale, .. } => decimal(s, *scale).is_some_and(|x| {
-                let mut c = col.clone();
-                c.low = Some(s.into());
-                c.high = Some(s.into());
-                Self::new(&c, 1).is_ok()
-                    && col
-                        .low
-                        .as_deref()
-                        .and_then(|s| decimal(s, *scale))
-                        .is_none_or(|v| x >= v)
-                    && col
-                        .high
-                        .as_deref()
-                        .and_then(|s| decimal(s, *scale))
-                        .is_none_or(|v| x <= v)
-            }),
+            Self::Number { scale, allowed, .. } => {
+                decimal(s, *scale).is_some_and(|x| allowed.contains(&x))
+            }
             Self::Float { single, .. } => s.parse::<f64>().is_ok_and(|x| {
                 x.is_finite()
                     && (!single || (x as f32).is_finite())
